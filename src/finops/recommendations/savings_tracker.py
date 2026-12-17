@@ -769,6 +769,59 @@ def get_recommendation(rec_id: int) -> dict[str, Any] | None:
 from .verifiers import get_verifier, verify_ec2_change  # noqa: E402,F401
 
 
+def remeasure_estimated() -> list[dict]:
+    """Re-price verified rows that still stand on an estimate, off the bill.
+
+    A change is often confirmed before the bill can price it: under a week of
+    settled data, or no CUR yet. measure.py then falls back to the effective
+    rate or list price and says so in verified_basis. Nothing ever came back
+    for those rows. auto_verify_acted_on reads acted_on rows only, so a change
+    verified on day 2 at list price kept its list price after the bill had
+    months of evidence, and the estimate stood in for the measurement for good.
+
+    This reads every verified row whose basis is not bill_measured and, where
+    CUR now supports a before and after, replaces the figure with the measured
+    one. verified_at is left alone: the change was verified then, it is priced
+    now. A measured $0 replaces the estimate too. Returns the rows it re-priced.
+    """
+    from .measure import _bill_measured
+    sr = savings_recommendations
+    engine = get_engine()
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(sr).where(
+                sr.c.status == "verified",
+                (sr.c.verified_basis.is_(None)) | (sr.c.verified_basis != "bill_measured"),
+            )
+        ).fetchall()
+
+    upgraded = []
+    for r in rows:
+        try:
+            measured = _bill_measured(r)
+            if measured is None:
+                continue
+            with engine.begin() as conn:
+                conn.execute(
+                    update(sr).where(sr.c.id == r.id).values(
+                        verified_monthly_savings_usd=measured,
+                        verified_basis="bill_measured",
+                    )
+                )
+            upgraded.append({
+                "id": r.id,
+                "resource_id": r.resource_id,
+                "description": r.description,
+                "previous_monthly_savings_usd": r.verified_monthly_savings_usd,
+                "previous_basis": r.verified_basis or "list_price",
+                "verified_monthly_savings_usd": measured,
+                "verified_basis": "bill_measured",
+            })
+        except Exception as e:
+            log.debug("remeasure row %s: %s", r.id, e)
+    return upgraded
+
+
 def auto_verify_acted_on() -> list[dict]:
     """
     For every acted_on recommendation, dispatch to the registered verifier for

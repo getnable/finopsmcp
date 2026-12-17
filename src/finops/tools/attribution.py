@@ -22,6 +22,12 @@ def get_costs_by_team(
     - Tag rules configured in ~/.finops/tag_rules.yaml (run 'uvx nable' → tags)
     - Cloud providers that support tag-based cost grouping (AWS, Azure, GCP)
 
+    When tag_rules.yaml also has shared_costs or hierarchy, the answer carries
+    an `allocation` block: shared pools (a platform account, an observability
+    bill, the untagged remainder) spread over teams by the method written
+    there, and teams rolled up into the org's own levels (domain, zone,
+    business unit). by_team stays the direct, tag-only split.
+
     Args:
         start_date: ISO date. Defaults to 30 days ago.
         end_date: ISO date. Defaults to today.
@@ -70,6 +76,19 @@ def get_costs_by_team(
         "grand_total_formatted": _srv._fmt_usd(grand),
         "by_team": ranked,
     }
+
+    # Shared-cost allocation and the hierarchy roll-up, when the rules file
+    # asks for them. A problem here is reported, never allowed to cost the
+    # caller the direct split above.
+    try:
+        from ..attribution import allocation as _alloc
+        from ..attribution.mapper import _load_rules
+        _cfg = _load_rules()
+        if _alloc.is_configured(_cfg):
+            from ..storage.snapshots import get_attributed_rows
+            out["allocation"] = _alloc.allocate(get_attributed_rows(sd, ed, provider=provider), _cfg)
+    except Exception as exc:  # noqa: BLE001
+        out["allocation_error"] = f"Allocation rules could not be applied: {exc}"
 
     # Everything in one bucket named "unattributed" is not a report, it is a
     # symptom, and the most common cause is a tag key that was never activated

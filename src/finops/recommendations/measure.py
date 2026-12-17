@@ -34,8 +34,16 @@ _SETTLE_DAYS = 1
 # Require at least this many settled days of post-change data before trusting
 # a bill measurement; otherwise fall back to the rate-based estimate.
 _MIN_AFTER_DAYS = 7
+# The after window stops here. A change re-priced months later is measured on
+# its first month, not on whatever else has happened to the resource since.
+_MAX_AFTER_DAYS = 30
 
 DAYS_PER_MONTH = 30.4
+
+# verified_basis values that are an estimate of a confirmed change, not a
+# measurement. A row on one of these is re-priced off the bill as soon as the
+# bill can support it (savings_tracker.remeasure_estimated).
+ESTIMATED_BASES = ("effective_rate", "list_price")
 
 
 def _utc(dt: datetime | None) -> datetime | None:
@@ -70,6 +78,25 @@ def _resource_daily_cost(resource_id: str, start: date, end: date) -> float | No
         return None
 
 
+def _cur_has_rows(start: date, end: date) -> bool:
+    """True when CUR holds any resource rows at all for [start, end].
+
+    A deleted resource has no rows after the change. So does every resource
+    when the export has stalled. This tells the two apart: only when the bill
+    has data for the window does "no rows for this resource" mean it cost $0.
+    """
+    try:
+        from ..connectors import cur
+        if not cur.is_configured():
+            return False
+        result = cur.get_resource_costs(
+            start_date=start, end_date=end, min_cost_usd=0.0, limit=1)
+        return not result.get("error") and bool(result.get("resources"))
+    except Exception as exc:
+        log.debug("CUR freshness probe failed: %s", exc)
+        return False
+
+
 def _bill_measured(row: Any) -> float | None:
     """CUR before/after delta for the row's resource, or None when the data
     can't support a measurement yet (too fresh, no CUR, resource missing)."""
@@ -78,7 +105,7 @@ def _bill_measured(row: Any) -> float | None:
         return None
     now = datetime.now(timezone.utc)
     after_start = (acted_at + timedelta(days=_SETTLE_DAYS)).date()
-    after_end = now.date()
+    after_end = min(now.date(), after_start + timedelta(days=_MAX_AFTER_DAYS - 1))
     if (after_end - after_start).days + 1 < _MIN_AFTER_DAYS:
         return None  # not enough settled data yet; next run may have it
 
@@ -87,6 +114,12 @@ def _bill_measured(row: Any) -> float | None:
 
     before_daily = _resource_daily_cost(row.resource_id, before_start, before_end)
     after_daily = _resource_daily_cost(row.resource_id, after_start, after_end)
+    if before_daily is not None and after_daily is None and _cur_has_rows(after_start, after_end):
+        # The resource was on the bill before and is absent after, in a window
+        # the bill does cover: it was deleted and now costs nothing. This used
+        # to return None, so the commonest saving there is (delete the idle
+        # thing) could never be measured and stayed on an estimate for good.
+        after_daily = 0.0
     if before_daily is None or after_daily is None:
         return None
 

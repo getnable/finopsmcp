@@ -1355,6 +1355,70 @@ async def get_unit_economics(period_days: int = 30) -> dict:
     return out
 
 
+async def _timing_series(active: dict, start, end) -> tuple[dict[str, dict[str, float]], list[str]]:
+    """Daily series for the billing-timing read: ({label: {day: usd}}, unread).
+
+    Per provider, best source first:
+      1. stored daily snapshots, one series per service, when they cover the span
+      2. the connector's get_daily_totals, one series for the whole provider
+    A provider with neither is returned in `unread` and its change is reported
+    as billed. Never raises: a timing read that fails must not cost the caller
+    the comparison itself.
+    """
+    from sqlalchemy import and_, func, select
+    from ..storage.db import cost_snapshots, get_engine
+
+    span_days = max(1, (end - start).days)
+    series: dict[str, dict[str, float]] = {}
+    covered: set[str] = set()
+    try:
+        cs = cost_snapshots
+        with get_engine().connect() as conn:
+            rows = conn.execute(
+                select(cs.c.provider, cs.c.service, cs.c.snapshot_date, func.sum(cs.c.amount_usd))
+                .where(and_(cs.c.snapshot_date >= start.isoformat(),
+                            cs.c.snapshot_date < end.isoformat(),
+                            cs.c.granularity == "DAILY",
+                            cs.c.provider.in_(list(active))))
+                .group_by(cs.c.provider, cs.c.service, cs.c.snapshot_date)
+            ).fetchall()
+        days_by_provider: dict[str, set[str]] = {}
+        for prov, _svc, day, _amt in rows:
+            days_by_provider.setdefault(prov, set()).add(day)
+        covered = {p for p, d in days_by_provider.items() if len(d) >= 0.8 * span_days}
+        for prov, svc, day, amt in rows:
+            if prov not in covered:
+                continue
+            key = f"{prov}: {svc}"
+            if key not in series:
+                # A service that bills on one day a month has rows on that day
+                # only. The days it is absent are zero, not missing.
+                series[key] = {d: 0.0 for d in days_by_provider[prov]}
+            series[key][day] = float(amt or 0.0)
+    except Exception as exc:  # noqa: BLE001 - snapshots are optional
+        _srv.log.debug("billing timing: snapshot read failed: %s", exc)
+        series, covered = {}, set()
+
+    unread: list[str] = []
+
+    async def _totals(name: str, connector):
+        if not hasattr(connector, "get_daily_totals"):
+            return name, None
+        try:
+            return name, await connector.get_daily_totals(start, end)
+        except Exception as exc:  # noqa: BLE001
+            _srv.log.debug("billing timing: daily totals failed for %s: %s", name, exc)
+            return name, None
+
+    pending = [(n, c) for n, c in active.items() if n not in covered]
+    for name, daily in await _srv.asyncio.gather(*[_totals(n, c) for n, c in pending]):
+        if not daily:
+            unread.append(name)
+            continue
+        series[f"{name}: all services"] = {r["date"]: float(r["total"]) for r in daily}
+    return series, unread
+
+
 @_srv.mcp.tool()
 async def explain_cost_change(
     compare_days: int = 30,
@@ -1365,6 +1429,10 @@ async def explain_cost_change(
     Compares this period to the previous period across all providers, then
     connects the change to your business metrics to answer: is this spend
     increase growth-driven and healthy, or is it pure cost inflation?
+
+    A charge that posts on a schedule (support, a subscription, a commitment's
+    recurring fee) can land twice in one window and once in the other. That is
+    reported as billing timing and taken out before any verdict is drawn.
 
     Requires business metrics set with set_business_metrics().
 
@@ -1414,12 +1482,24 @@ async def explain_cost_change(
     metrics_before = history[0] if len(history) > 1 else latest[0]
     enough_history = len(history) > 1
 
+    # Billing timing. Read the daily shape of both windows, plus enough history
+    # before them for a monthly charge to show twice, and restate the comparison
+    # with scheduled charges spread over the days they cover.
+    from .. import billing_timing as _bt
+    timing = None
+    if prior_unread is None:
+        _series, _unread = await _timing_series(
+            active, prev_start - _srv.timedelta(days=_bt.LOOKBACK_PAD_DAYS), period_end)
+        timing = _bt.analyze(_series, period_start, period_end, prev_start, prev_end,
+                             unchecked=_unread)
+
     explanation = _explain(
         cost_now=cost_now,
         cost_before=cost_before,
         metrics_now=metrics_now,
         metrics_before=metrics_before,
         period_label=f"{period_start} to {period_end} vs {prev_start} to {prev_end}",
+        timing=timing,
     )
 
     # Cost-driver attribution: which services moved the bill, ranked by absolute
@@ -1463,6 +1543,7 @@ async def explain_cost_change(
     # nable ships this structured context; it never calls an LLM itself.
     explanation["context_blob"] = {
         "cost_change": explanation.get("cost_change"),
+        "billing_timing": explanation.get("billing_timing"),
         "verdict": explanation.get("verdict"),
         "signals": explanation.get("signals"),
         "top_cost_drivers": top_drivers,
@@ -1471,7 +1552,11 @@ async def explain_cost_change(
         "instruction": (
             "Write a 2-3 sentence plain-English summary for a founder. State the "
             "cost change, the single biggest driver, and what it means for unit "
-            "economics. Do not invent causes beyond top_cost_drivers and signals."
+            "economics. Do not invent causes beyond top_cost_drivers and signals. "
+            "If billing_timing has a timing_delta_usd, say that part of the change is "
+            "a scheduled charge posting, not growth or waste, and quote the "
+            "accrual_basis change. If billing_timing.checked is false, do not call "
+            "the change inflation."
         ),
     }
 
@@ -2251,6 +2336,24 @@ async def explain_recent_cost_drivers(
                     "change to compare against."
                 ),
             })
+        if not no_prior_rows and not failed:
+            # A charge that posts on a schedule can land a different number of
+            # times in each window. Say how much of the net change is that,
+            # in the headline, so it is not read as growth or waste.
+            from .. import billing_timing as _bt
+            _series, _unread = await _timing_series(
+                active, prev_start - _srv.timedelta(days=_bt.LOOKBACK_PAD_DAYS), period_end)
+            _t = _bt.analyze(_series, period_start, period_end, prev_start, prev_end,
+                             unchecked=_unread)
+            result["billing_timing"] = _t
+            _td = _t.get("timing_delta_usd") or 0.0
+            if _t.get("checked") and abs(_td) >= max(1.0, 0.005 * abs(total_prev)):
+                _run = net_change - _td
+                result["net_change_run_rate_usd"] = round(_run, 2)
+                result["summary"] += (
+                    f" ${abs(_td):,.0f} of that is billing timing (a scheduled charge "
+                    f"posting a different number of times in each window), so run rate "
+                    f"{'rose' if _run >= 0 else 'fell'} ${abs(_run):,.0f}.")
         if failed:
             # Same contract get_cost_summary uses, so a reader who has seen one
             # of these knows what the other means.

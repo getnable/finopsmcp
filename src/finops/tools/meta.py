@@ -726,6 +726,11 @@ def list_savings_recommendations(
         "recommendations": recs,
         "open_potential_usd": round(total_potential, 2),
         "verified_savings_usd": round(total_verified, 2),
+        # Of that, what the bill itself shows. The rest is a confirmed change
+        # priced by estimate (each row's verified_basis says which).
+        "verified_bill_measured_usd": round(sum(
+            r["verified_monthly_savings_usd"] or 0 for r in recs
+            if r["status"] == "verified" and r.get("verified_basis") == "bill_measured"), 2),
     }
     # Learning loop: on the actionable (open) view, rank + suppress per what this
     # customer actually acts on. Propose-only; a no-op until the ledger has signal.

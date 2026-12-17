@@ -513,6 +513,40 @@ coding-agent spend a person can carry into a paid workspace.
   round trips to the database each night. It now reads the eight-week window
   once and hands every series its own rows. The number of queries no longer
   grows with the size of the estate. What is flagged is unchanged.
+- **Billing timing is no longer read as a cost change.** `explain_cost_change`
+  and `explain_recent_cost_drivers` compare two rolling windows, and a charge
+  that posts on a schedule (support, a subscription, a commitment's recurring
+  fee) can land twice in one and once in the other. With flat usage that was
+  reported as a rise of one full fee and as "pure cost inflation". Both tools
+  now read the daily series (stored snapshots per service, else the
+  connector's daily totals), find charges that repeat weekly, biweekly or
+  monthly, and restate each window with the charge spread over the days it
+  covers (`billing_timing`, `cost_change.accrual_basis`,
+  `net_change_run_rate_usd`). Verdict, signals and unit economics are computed
+  on that basis; the as-billed figures stay. Only a charge seen to repeat is
+  restated: one large day is listed under `isolated_charges` and left in.
+  With no daily series the change is reported as billed and the cause is not
+  asserted.
+- **An estimate no longer stands in for the bill once the bill can answer.** A
+  change verified before CUR had a week of settled data is priced at the
+  effective rate or list price and labelled. Nothing re-read those rows, so
+  the estimate stayed as the verified figure for good. `verify_savings` now
+  re-prices every verified row not yet measured on the bill
+  (`remeasure_estimated`, reported under `remeasured`), a measured $0
+  included. A deleted resource, absent from the bill after the change, is
+  measured at $0 when the bill covers that window; it used to fall back to an
+  estimate every time. The after window stops at 30 days. The HTML report,
+  the dashboard and the Slack and Teams digests print the bill-measured
+  figure under "verified" and show confirmed changes priced by estimate
+  separately.
+- **Shared costs and roll-ups.** `tag_rules.yaml` takes two new sections.
+  `shared_costs` names pools (matched on team, service, account, provider or
+  environment) and how each is spread over teams: in proportion to direct
+  cost, evenly, or by fixed weights. `hierarchy` rolls teams up into levels
+  you name (domain, zone, business unit). `get_costs_by_team` returns the
+  result under `allocation`, with the pool every shared dollar came from. It
+  reconciles to the input total, and a pool that cannot be placed is reported
+  with its amount, never dropped. See docs/COST-ATTRIBUTION.md.
 
 ## 0.13.0 (2026-10-18)
 

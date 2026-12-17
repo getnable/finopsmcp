@@ -917,7 +917,8 @@ async def run_weekly_insight_now() -> bool:
         from ..recommendations.savings_tracker import get_summary
         s = get_summary()
         open_savings = s.get("potential_monthly_usd", 0)
-        verified_savings = s.get("verified_monthly_usd", 0)
+        # The digest prints this as "verified": bill-measured only, no estimates.
+        verified_savings = s.get("verified_bill_measured_monthly_usd", 0)
     except Exception:
         open_savings = verified_savings = 0.0
 

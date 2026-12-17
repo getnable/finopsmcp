@@ -92,7 +92,9 @@ def _build_html(
                       if comparison_days else "Last month")
     opp_count = len(opportunities)
     opp_total = sum(o.get("estimated_monthly_savings_usd", 0) for o in opportunities)
-    verified_savings = savings_summary.get("verified_monthly_usd", 0)
+    # Measured on the bill only. A confirmed change priced by estimate is not
+    # shown under the word "verified" here.
+    verified_savings = savings_summary.get("verified_bill_measured_monthly_usd", 0)
     acted_savings = savings_summary.get("acted_on_monthly_usd", 0)
 
     # Summary stat cards
@@ -462,7 +464,7 @@ def _build_html(
     <div class="stat">
       <div class="stat-label">Savings found</div>
       <div class="stat-value success">{_fmt_usd(opp_total)}/mo</div>
-      <div class="stat-sub">{opp_count} open opportunit{'y' if opp_count == 1 else 'ies'} &middot; {_fmt_usd(verified_savings)}/mo verified</div>
+      <div class="stat-sub">{opp_count} open opportunit{'y' if opp_count == 1 else 'ies'} &middot; {_fmt_usd(verified_savings)}/mo verified on the bill</div>
     </div>
   </div>
 
@@ -639,6 +641,8 @@ async def generate_account_dashboard(
         "potential_monthly_usd": 0.0,
         "acted_on_monthly_usd": 0.0,
         "verified_monthly_usd": 0.0,
+        "verified_bill_measured_monthly_usd": 0.0,
+        "verified_estimated_monthly_usd": 0.0,
     }
     opportunities: list[dict] = []
     savings_ledger: list[dict] = []
@@ -709,7 +713,8 @@ async def generate_account_dashboard(
     # ── Summary text ──────────────────────────────────────────────────────────
     opp_count = len(opportunities)
     opp_total = sum(o.get("estimated_monthly_savings_usd", 0) for o in opportunities)
-    verified = savings_summary.get("verified_monthly_usd", 0)
+    verified = savings_summary.get("verified_bill_measured_monthly_usd", 0)
+    verified_est = savings_summary.get("verified_estimated_monthly_usd", 0)
     summary_parts = [f"Account {resolved_account}."]
     if this_month_total is None or same_period_total is None:
         summary_parts.append(f"Spend this month: unavailable ({aws_error}).")
@@ -729,7 +734,10 @@ async def generate_account_dashboard(
             f"worth {_fmt_usd(opp_total, 2)}/mo."
         )
     if verified:
-        summary_parts.append(f"Verified savings: {_fmt_usd(verified, 2)}/mo.")
+        summary_parts.append(f"Savings verified on the bill: {_fmt_usd(verified, 2)}/mo.")
+    if verified_est:
+        summary_parts.append(
+            f"Confirmed changes not yet measured on the bill: {_fmt_usd(verified_est, 2)}/mo, estimated.")
 
     return {
         "path": str(out),
@@ -747,5 +755,6 @@ async def generate_account_dashboard(
         "open_opportunities": opp_count,
         "opportunity_savings_usd": round(opp_total, 2),
         "verified_savings_usd": round(verified, 2),
+        "confirmed_estimated_savings_usd": round(verified_est, 2),
         "budget_count": len(budgets),
     }
