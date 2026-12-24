@@ -7,6 +7,8 @@ from typing import Any
 import httpx
 import logging
 
+from . import brand
+
 log = logging.getLogger(__name__)
 
 _SEVERITY_COLOR = {"high": "attention", "medium": "warning", "low": "good"}
@@ -34,7 +36,8 @@ async def _post(card: dict) -> bool:
         "type": "message",
         "attachments": [{
             "contentType": "application/vnd.microsoft.card.adaptive",
-            "content": card,
+            # Signed on the way out: see brand.py.
+            "content": brand.ensure_teams(card),
         }],
     }
     async with httpx.AsyncClient(timeout=15) as client:
@@ -67,7 +70,7 @@ def anomaly_card(anomaly: dict[str, Any]) -> dict:
         "body": [
             {
                 "type": "TextBlock",
-                "text": f"{emoji} Cost Anomaly — {anomaly['severity'].upper()} severity",
+                "text": f"{emoji} " + brand.title("Cost Anomaly", f"{anomaly['severity'].upper()} severity"),
                 "weight": "Bolder",
                 "size": "Medium",
                 "color": color,
@@ -91,6 +94,7 @@ def anomaly_card(anomaly: dict[str, Any]) -> dict:
                 "isSubtle": True,
                 "size": "Small",
             },
+            brand.teams_footer_block(),
         ],
     }
 
@@ -126,7 +130,7 @@ def daily_digest_card(
     body: list[dict] = [
         {
             "type": "TextBlock",
-            "text": f"📊 FinOps Daily — {report_date.strftime('%B %d, %Y')}",
+            "text": "📊 " + brand.title("FinOps Daily", report_date.strftime('%B %d, %Y')),
             "weight": "Bolder",
             "size": "Large",
         },
@@ -166,6 +170,8 @@ def daily_digest_card(
             "spacing": "Medium",
         })
 
+    body.append(brand.teams_footer_block())
+
     return {
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "type": "AdaptiveCard",
@@ -195,7 +201,8 @@ async def send_to_webhook(url: str, text: str) -> bool:
                 "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
                 "type": "AdaptiveCard",
                 "version": "1.4",
-                "body": [{"type": "TextBlock", "text": text, "wrap": True}],
+                "body": [{"type": "TextBlock", "text": text, "wrap": True},
+                         brand.teams_footer_block()],
             },
         }],
     }

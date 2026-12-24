@@ -606,7 +606,7 @@ async def _check_credits_and_alert() -> dict | None:
     cash. Dedup is keyed on (month, status) so a flip alerts once, not daily.
     """
     from ..connectors.credit_tracking import get_credit_status
-    from ..notifications import slack
+    from ..notifications import brand, slack
 
     try:
         status = await asyncio.to_thread(get_credit_status, 6)
@@ -629,7 +629,7 @@ async def _check_credits_and_alert() -> dict | None:
     text = f"{icon} AWS credits: {headline}"
     blocks = [
         {"type": "header",
-         "text": {"type": "plain_text", "text": f"{icon} AWS credit alert"}},
+         "text": {"type": "plain_text", "text": f"{icon} " + brand.title("AWS credit alert")}},
         {"type": "section",
          "text": {"type": "mrkdwn", "text": f"*{headline}*"}},
         {"type": "section", "fields": [
@@ -747,7 +747,7 @@ async def _check_ai_spend_and_alert() -> dict | None:
     from ..connectors.llm_costs import get_all_llm_costs
     from ..analytics.llm_commitments import load_contracts, analyze_portfolio, total_tokens
     from ..anomaly.detector import detect_for_series
-    from ..notifications import slack
+    from ..notifications import brand, slack
 
     try:
         data = await asyncio.to_thread(get_all_llm_costs, None, None, 30)
@@ -788,7 +788,8 @@ async def _check_ai_spend_and_alert() -> dict | None:
 
     text = "nable AI spend alert"
     blocks = [
-        {"type": "header", "text": {"type": "plain_text", "text": "🤖 AI spend alert"}},
+        {"type": "header", "text": {"type": "plain_text",
+                                    "text": "🤖 " + brand.title("AI spend alert")}},
         *[{"type": "section", "text": {"type": "mrkdwn", "text": f}} for f in findings],
     ]
     sent = False
