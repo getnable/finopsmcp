@@ -6,6 +6,9 @@ from typing import Any
 
 import httpx
 
+from . import brand
+
+
 def esc(value: Any) -> str:
     """Escape a data value for Slack mrkdwn.
 
@@ -43,7 +46,10 @@ async def send_webhook(blocks: list[dict], text: str = "") -> bool:
     if not url or _airgapped():
         return False
     async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.post(url, json={"text": text, "blocks": blocks})
+        # Signed on the way out, so a message built anywhere reaches the
+        # channel with the nable name on it (see brand.py).
+        r = await client.post(url, json={"text": brand.prefixed(text),
+                                         "blocks": brand.ensure_slack(blocks)})
         return r.status_code == 200
 
 
@@ -55,7 +61,8 @@ async def send_bot(blocks: list[dict], text: str = "") -> bool:
         r = await client.post(
             "https://slack.com/api/chat.postMessage",
             headers={"Authorization": f"Bearer {token}"},
-            json={"channel": _channel(), "text": text, "blocks": blocks},
+            json={"channel": _channel(), "text": brand.prefixed(text),
+                  "blocks": brand.ensure_slack(blocks)},
         )
         return r.json().get("ok", False)
 
@@ -96,7 +103,7 @@ def anomaly_blocks(anomaly: dict[str, Any]) -> list[dict]:
         )
 
     return [
-        {"type": "header", "text": {"type": "plain_text", "text": f"{emoji} Cost Anomaly — {anomaly['severity'].upper()} severity"}},
+        {"type": "header", "text": {"type": "plain_text", "text": f"{emoji} " + brand.title("Cost Anomaly", f"{anomaly['severity'].upper()} severity")}},
         {"type": "section", "fields": [
             {"type": "mrkdwn", "text": f"*Provider*\n{esc(anomaly['provider'].upper())}"},
             {"type": "mrkdwn", "text": f"*Service*\n{esc(anomaly['service'])}"},
@@ -109,6 +116,7 @@ def anomaly_blocks(anomaly: dict[str, Any]) -> list[dict]:
         {"type": "context", "elements": [
             {"type": "mrkdwn", "text": f"Detected {anomaly.get('detected_at', '')} · Account: {esc(anomaly.get('account_id', ''))}"}
         ]},
+        brand.slack_footer_block(),
         {"type": "divider"},
     ]
 
@@ -141,7 +149,7 @@ def daily_digest_blocks(
     )
 
     blocks: list[dict] = [
-        {"type": "header", "text": {"type": "plain_text", "text": f"📊 FinOps Daily — {report_date.strftime('%B %d, %Y')}"}},
+        {"type": "header", "text": {"type": "plain_text", "text": "📊 " + brand.title("FinOps Daily", report_date.strftime('%B %d, %Y'))}},
         {"type": "section", "fields": [
             {"type": "mrkdwn", "text": f"*Total spend*\n${grand_total:,.2f}"},
             {"type": "mrkdwn", "text": f"*vs yesterday*\n{trend_emoji} {sign}{delta_pct:.1f}% ({sign}${abs(delta):,.2f})"},
@@ -158,6 +166,7 @@ def daily_digest_blocks(
             "text": {"type": "mrkdwn", "text": f"⚠️ *{active_anomaly_count} active anomaly{'s' if active_anomaly_count > 1 else ''}* detected — review with Claude: _\"show me the cost anomalies\"_"},
         })
 
+    blocks.append(brand.slack_footer_block())
     blocks.append({"type": "divider"})
     return blocks
 
@@ -185,7 +194,7 @@ def weekly_insight_blocks(
     blocks: list[dict] = [
         {
             "type": "header",
-            "text": {"type": "plain_text", "text": f"💡 Weekly Cost Intelligence — {period_label}"},
+            "text": {"type": "plain_text", "text": "💡 " + brand.title("Weekly Cost Intelligence", period_label)},
         },
         {
             "type": "section",
@@ -244,6 +253,7 @@ def weekly_insight_blocks(
         "type": "context",
         "elements": [{"type": "mrkdwn", "text": f"💬 {action_text}"}],
     })
+    blocks.append(brand.slack_footer_block())
     blocks.append({"type": "divider"})
     return blocks
 
@@ -272,7 +282,7 @@ async def send_weekly_insight(
     )
     delta_pct = ((grand_total - prev_total) / prev_total * 100) if prev_total else 0
     sign = "+" if delta_pct >= 0 else ""
-    text = f"Weekly cost: ${grand_total:,.0f} ({sign}{delta_pct:.1f}% vs last week)"
+    text = brand.prefixed(f"Weekly cost: ${grand_total:,.0f} ({sign}{delta_pct:.1f}% vs last week)")
     return await send(blocks, text)
 
 
@@ -280,7 +290,8 @@ async def send_anomaly_alert(anomaly: dict[str, Any]) -> bool:
     blocks = anomaly_blocks(anomaly)
     pct = abs(anomaly["pct_change"])
     sign = "+" if anomaly["direction"] == "spike" else "-"
-    text = f"Cost anomaly: {esc(anomaly['provider'])} / {esc(anomaly['service'])} {sign}{pct:.0f}% ({anomaly['severity']})"
+    text = brand.prefixed(
+        f"Cost anomaly: {esc(anomaly['provider'])} / {esc(anomaly['service'])} {sign}{pct:.0f}% ({anomaly['severity']})")
     return await send(blocks, text)
 
 
@@ -307,4 +318,4 @@ async def send_daily_digest(
     blocks = daily_digest_blocks(
         report_date, grand_total, prev_total, by_provider, top_services,
         active_anomaly_count, delta_basis=delta_basis, coverage_note=coverage_note)
-    return await send(blocks, f"FinOps daily digest — ${grand_total:,.2f} total spend")
+    return await send(blocks, brand.prefixed(f"FinOps daily digest: ${grand_total:,.2f} total spend"))
