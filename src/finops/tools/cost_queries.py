@@ -1402,7 +1402,7 @@ async def _timing_series(active: dict, start, end) -> tuple[dict[str, dict[str, 
     unread: list[str] = []
 
     async def _totals(name: str, connector):
-        if not hasattr(connector, "get_daily_totals"):
+        if connector is None or not hasattr(connector, "get_daily_totals"):
             return name, None
         try:
             return name, await connector.get_daily_totals(start, end)
@@ -1410,7 +1410,11 @@ async def _timing_series(active: dict, start, end) -> tuple[dict[str, dict[str, 
             _srv.log.debug("billing timing: daily totals failed for %s: %s", name, exc)
             return name, None
 
-    pending = [(n, c) for n, c in active.items() if n not in covered]
+    # Callers hand over the connector map. Given names alone there is no
+    # connector to ask, so those providers are unread, which is the documented
+    # answer; raising here would cost the caller the comparison itself.
+    pairs = active.items() if isinstance(active, dict) else [(n, None) for n in active]
+    pending = [(n, c) for n, c in pairs if n not in covered]
     for name, daily in await _srv.asyncio.gather(*[_totals(n, c) for n, c in pending]):
         if not daily:
             unread.append(name)
