@@ -201,11 +201,12 @@ async def _snapshot_all() -> dict:
 
 async def _detect_and_alert() -> list[dict]:
     """Run anomaly detection on yesterday's snapshot and send alerts for new ones."""
-    from ..anomaly.seasonality import detect_with_seasonality
+    from ..anomaly.seasonality import LOOKBACK_DAYS, detect_with_seasonality
     from ..anomaly.detector import (
         AnomalyResult, get_active_anomalies,
         mark_notified, persist_anomaly,
     )
+    from ..storage.snapshots import get_history_for_series
     from ..integrations.ticketing import create_ticket
     from ..notifications import slack, teams
     from ..storage.db import cost_snapshots, get_engine
@@ -220,9 +221,15 @@ async def _detect_and_alert() -> list[dict]:
             .where(cost_snapshots.c.snapshot_date == yesterday)
         ).fetchall()
 
+    # Every series' baseline in one read. Asking per row was a query for each
+    # service, account and region that billed yesterday.
+    series = [dict(row._mapping) for row in rows]
+    histories = get_history_for_series(
+        {(r["provider"], r["service"], r["account_id"], r["region"]) for r in series},
+        days=LOOKBACK_DAYS)
+
     alerted: list[dict] = []
-    for row in rows:
-        r = dict(row._mapping)
+    for r in series:
         anomaly = detect_with_seasonality(
             provider=r["provider"],
             service=r["service"],
@@ -232,6 +239,9 @@ async def _detect_and_alert() -> list[dict]:
             # Each row is one region's spend, so its baseline is that region's
             # history, not every region of the service averaged together.
             region=r["region"],
+            lookback_days=LOOKBACK_DAYS,
+            history=histories.get(
+                (r["provider"], r["service"], r["account_id"], r["region"]), []),
         )
         if anomaly is None:
             continue
