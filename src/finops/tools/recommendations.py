@@ -298,21 +298,45 @@ def verify_savings() -> dict:
     # Verification is the Ledger agent's job (Pro): it proves the saving landed.
     if (err := require_pro("agent_learning")):
         return err
-    from ..recommendations.savings_tracker import auto_verify_acted_on, get_summary
+    from ..recommendations.savings_tracker import (
+        auto_verify_acted_on, get_summary, remeasure_estimated,
+    )
+    # First re-price earlier verifications that still stand on an estimate. The
+    # bill may be able to measure them now.
+    remeasured = remeasure_estimated()
     newly_verified = auto_verify_acted_on()
     summary = get_summary()
+    awaiting = summary["verified_estimated_monthly_usd"]
+
+    def _remeasured_note() -> str:
+        if not remeasured:
+            return ""
+        was = sum(r["previous_monthly_savings_usd"] or 0.0 for r in remeasured)
+        now = sum(r["verified_monthly_savings_usd"] for r in remeasured)
+        n_r = len(remeasured)
+        return (f" Re-priced {n_r} earlier verification{'s' if n_r != 1 else ''} off the bill: "
+                f"${was:,.0f}/mo estimated, ${now:,.0f}/mo measured.")
 
     if not newly_verified:
         acted_count = summary["by_status"].get("acted_on", 0)
+        extra = {
+            "remeasured": remeasured,
+            "verified_bill_measured_monthly_usd": summary["verified_bill_measured_monthly_usd"],
+            "verified_estimated_monthly_usd": awaiting,
+        } if remeasured else {}
         if acted_count == 0:
             return {
-                "message": "No acted-on recommendations to verify. Mark recommendations as acted on first with mark_recommendation_acted_on().",
+                "message": ("No acted-on recommendations to verify. Mark recommendations as acted on first with mark_recommendation_acted_on()."
+                            + _remeasured_note()),
                 "verified_count": 0,
+                **extra,
             }
         return {
-            "message": f"{acted_count} recommendation{'s' if acted_count != 1 else ''} marked as acted on but changes not yet confirmed in AWS. Check back after the instance restarts or give it a few minutes.",
+            "message": (f"{acted_count} recommendation{'s' if acted_count != 1 else ''} marked as acted on but changes not yet confirmed in AWS. Check back after the instance restarts or give it a few minutes."
+                        + _remeasured_note()),
             "verified_count": 0,
             "tip": "For EC2 rightsizing, the instance needs to be stopped/started before the new type shows up.",
+            **extra,
         }
 
     total_verified = sum(r["verified_monthly_savings_usd"] for r in newly_verified)
@@ -335,7 +359,10 @@ def verify_savings() -> dict:
                    f"${new_bill:,.0f}/mo of it measured on your bill and banked. "
                    f"Total verified: ${verified_monthly:,.0f}/mo (${verified_annual:,.0f}/yr), "
                    f"of which ${banked_monthly:,.0f}/mo is measured on your bill; the rest is "
-                   "priced from your rates or list price until a bill before and after confirms it.",
+                   "priced from your rates or list price until a bill before and after confirms it. "
+                   "Run this again once a week of billing has settled and it is re-priced off the bill."
+                   + _remeasured_note(),
+        "remeasured": remeasured,
         "cumulative_verified_monthly_usd": verified_monthly,
         "cumulative_verified_annual_usd": verified_annual,
         # Explicit banked figures, distinct from predicted/found savings and from

@@ -388,3 +388,26 @@ def get_costs_by_team(
         query = query.where(attributed_costs.c.provider == provider)
     with get_engine().connect() as conn:
         return [dict(r._mapping) for r in conn.execute(query).fetchall()]
+
+
+def get_attributed_rows(
+    start_date: date,
+    end_date: date,
+    provider: str | None = None,
+) -> list[dict[str, Any]]:
+    """Attributed costs at the grain allocation needs: one row per team,
+    provider, service, account and environment. Same window rule as
+    get_costs_by_team, so the two totals agree."""
+    from sqlalchemy import func
+    ac = attributed_costs
+    cols = (ac.c.team, ac.c.provider, ac.c.service, ac.c.account_id, ac.c.environment)
+    query = (
+        select(*cols, func.sum(ac.c.amount_usd).label("total_usd"))
+        .where(and_(ac.c.snapshot_date >= start_date.isoformat(),
+                    ac.c.snapshot_date <= end_date.isoformat()))
+        .group_by(*cols)
+    )
+    if provider:
+        query = query.where(ac.c.provider == provider)
+    with get_engine().connect() as conn:
+        return [dict(r._mapping) for r in conn.execute(query).fetchall()]

@@ -370,7 +370,8 @@ async def push_weekly_insight() -> dict:
         from ..recommendations.savings_tracker import get_summary
         savings_summary = get_summary()
         open_savings = savings_summary.get("potential_monthly_usd", 0)
-        verified_savings = savings_summary.get("verified_monthly_usd", 0)
+        # The digest prints this as "verified": bill-measured only, no estimates.
+        verified_savings = savings_summary.get("verified_bill_measured_monthly_usd", 0)
     except Exception:
         open_savings = verified_savings = 0.0
 

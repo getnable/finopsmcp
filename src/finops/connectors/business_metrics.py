@@ -411,15 +411,35 @@ def explain_cost_change(
     metrics_now: dict,
     metrics_before: dict,
     period_label: str = "this period vs last period",
+    timing: dict | None = None,
 ) -> dict:
     """
     Given cost and business metrics for two periods, explain what the cost
     change actually means for the business.
 
+    `timing` is billing_timing.analyze() for the same two windows. When it was
+    able to read a daily series, every efficiency signal below is computed on
+    an accrual basis: a charge that posts on a schedule counts for the days a
+    window covers, not for how many postings landed in it. Without it, a
+    monthly fee that posts twice in one window and once in the other read as a
+    cost increase, and with flat usage as "pure cost inflation".
+
     Returns a structured explanation with a plain-English narrative,
     efficiency trend, and recommended action.
     """
+    raw_now, raw_before = cost_now, cost_before
+    raw_delta = raw_now - raw_before
+    timing_checked = bool(timing and timing.get("checked"))
+    timing_delta = float(timing.get("timing_delta_usd") or 0.0) if timing_checked else 0.0
+    if timing_checked:
+        cost_now = raw_now - float(timing.get("now_adjustment_usd") or 0.0)
+        cost_before = raw_before - float(timing.get("before_adjustment_usd") or 0.0)
+    timing_material = abs(timing_delta) >= max(1.0, 0.005 * abs(raw_before))
+
     cost_delta = cost_now - cost_before
+    # Below this the two windows cost the same. A residual of a few cents is
+    # not a rise to explain.
+    material = abs(cost_delta) >= max(1.0, 0.005 * abs(cost_before))
     cost_pct = ((cost_now - cost_before) / cost_before * 100) if cost_before else None
 
     econ_now = compute_unit_economics(cost_now, metrics_now)
@@ -455,12 +475,20 @@ def explain_cost_change(
                     f"MAU dropped {abs(mau_pct):.1f}% but costs went {direction} ${abs_delta:,.2f}. "
                     f"You are paying more to serve fewer users. Investigate immediately."
                 )
-            elif abs(mau_pct) < 2 and cost_delta > 0:
+            elif abs(mau_pct) < 2 and cost_delta > 0 and material:
                 signals.append({"type": "negative", "metric": "cost_per_mau",
                                  "label": f"Costs up {pct_str} with flat user growth"})
+                if timing_checked:
+                    cause = "This is pure cost inflation, not growth-driven spending. "
+                else:
+                    # No daily series was read, so a periodic charge landing an
+                    # extra time in this window has not been ruled out.
+                    cause = ("Usage did not drive this. nable could not read a daily "
+                             "series for these windows, so a monthly or weekly charge "
+                             "posting one extra time has not been ruled out. ")
                 findings.append(
                     f"User base is flat but costs rose ${abs_delta:,.2f} ({pct_str}). "
-                    f"This is pure cost inflation, not growth-driven spending. "
+                    f"{cause}"
                     f"Cost per MAU went from ${cpu_before:.4f} to ${cpu_now:.4f}."
                 )
 
@@ -532,7 +560,11 @@ def explain_cost_change(
 
     # ── Fallback if no business metrics available ─────────────────────────────
     if not findings:
-        if cost_delta > 0:
+        if not material:
+            findings.append(
+                "Costs are flat between the two windows"
+                + (" once billing timing is taken out." if timing_material else "."))
+        elif cost_delta > 0:
             findings.append(
                 f"Costs went up ${abs_delta:,.2f} ({pct_str}). "
                 f"Set business metrics (MRR, MAU, paying customers) with set_business_metrics() "
@@ -544,6 +576,24 @@ def explain_cost_change(
                 f"Set business metrics to understand the efficiency impact."
             )
 
+    # ── Billing timing ────────────────────────────────────────────────────────
+    # Stated first: it is the part of the raw change that is not a change.
+    if timing_material:
+        charges = (timing or {}).get("periodic_charges") or []
+        top = charges[0] if charges else None
+        detail = ""
+        if top:
+            detail = (f" {top['series']} posts {top['period']} at about "
+                      f"${top['typical_posting_usd']:,.2f} and landed "
+                      f"{top['postings_now']} time{'s' if top['postings_now'] != 1 else ''} in this "
+                      f"window against {top['postings_before']} in the one before.")
+        findings.insert(0, (
+            f"${abs(timing_delta):,.2f} of the ${abs(raw_delta):,.2f} raw change is billing "
+            f"timing, not run rate.{detail} With each scheduled charge spread over the days "
+            f"it covers, costs went {direction} ${abs_delta:,.2f} ({pct_str})."))
+        signals.insert(0, {"type": "info", "metric": "billing_timing",
+                           "label": f"${abs(timing_delta):,.2f} of the change is posting timing"})
+
     # ── Overall verdict ───────────────────────────────────────────────────────
     positive_count = sum(1 for s in signals if s["type"] == "positive")
     negative_count = sum(1 for s in signals if s["type"] == "negative")
@@ -554,6 +604,11 @@ def explain_cost_change(
     elif negative_count > positive_count:
         verdict = "investigate"
         verdict_note = "Cost is rising faster than business metrics. This needs attention."
+    elif not material:
+        verdict = "healthy"
+        verdict_note = ("Run rate is flat. The raw change is a scheduled charge posting "
+                        "a different number of times in each window."
+                        if timing_material else "Costs are flat between the two windows.")
     elif cost_delta > 0:
         verdict = "watch"
         verdict_note = "Costs are up. Monitor business metrics to confirm this is growth-driven."
@@ -561,14 +616,42 @@ def explain_cost_change(
         verdict = "healthy"
         verdict_note = "Costs dropped. Confirm this is intentional and not a missing resource."
 
-    return {
-        "period": period_label,
-        "cost_change": {
+    raw_pct = (raw_delta / raw_before * 100) if raw_before else None
+    cost_change = {
+        # As billed: what posted inside each window.
+        "before": f"${raw_before:,.2f}",
+        "now": f"${raw_now:,.2f}",
+        "delta": f"${raw_delta:+,.2f}",
+        "pct": f"{raw_pct:+.1f}%" if raw_pct is not None else "n/a",
+    }
+    billing_timing: dict = {"checked": timing_checked}
+    if timing_checked:
+        # The same comparison with scheduled charges spread over the days they
+        # cover. Verdict, signals and unit economics are computed on this.
+        cost_change["accrual_basis"] = {
             "before": f"${cost_before:,.2f}",
             "now": f"${cost_now:,.2f}",
             "delta": f"${cost_delta:+,.2f}",
             "pct": f"{cost_pct:+.1f}%" if cost_pct is not None else "n/a",
-        },
+        }
+        billing_timing.update({
+            "timing_delta_usd": round(timing_delta, 2),
+            "run_rate_delta_usd": round(cost_delta, 2),
+            "periodic_charges": (timing or {}).get("periodic_charges") or [],
+            "isolated_charges": (timing or {}).get("isolated_charges") or [],
+        })
+    else:
+        billing_timing["note"] = (
+            "No daily series was available for these windows, so the change is as "
+            "billed. A charge that posts monthly or weekly can land a different "
+            "number of times in each window.")
+    if timing and timing.get("unchecked"):
+        billing_timing["unchecked"] = timing["unchecked"]
+
+    return {
+        "period": period_label,
+        "cost_change": cost_change,
+        "billing_timing": billing_timing,
         "verdict": verdict,
         "verdict_note": verdict_note,
         "signals": signals,

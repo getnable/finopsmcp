@@ -120,6 +120,49 @@ key straight from the CUR, with resources missing the tag under `__untagged__`,
 which is usually the more useful number when you are trying to get a tagging
 push funded.
 
+## Shared costs and roll-ups
+
+Two more sections in the same `tag_rules.yaml` turn the tag split into a
+chargeback.
+
+```yaml
+hierarchy:
+  levels: [domain, zone]            # outermost first, any names you use
+  teams:
+    payments: {domain: commerce, zone: checkout}
+    ledger:   {domain: commerce, zone: money-movement}
+    search:   {domain: discovery, zone: retrieval}
+
+shared_costs:
+  - name: platform
+    match: {team: [platform, shared]}
+    method: proportional            # by each team's direct cost
+  - name: observability
+    match: {provider: [datadog]}
+    method: fixed
+    weights: {payments: 50, ledger: 30, search: 20}
+  - name: untagged
+    match: {team: [unattributed]}
+    method: even
+    targets: [payments, ledger]
+```
+
+`match` takes `team`, `service`, `account_id`, `provider` and `environment`.
+Every key you write must match, any value under a key will do, and values are
+shell patterns (`prod-*`). A row goes to the first pool that matches it.
+
+`get_costs_by_team` then returns an `allocation` block beside the direct
+split: each team's direct, shared and total cost with the pool every shared
+dollar came from, the same figures per level, and each pool's amount.
+
+Every dollar comes out once. Direct plus allocated plus anything a pool could
+not place equals the total that went in, and `reconciles` says so. A pool with
+nowhere to go (no targets, or a proportional split over teams with no direct
+cost) is listed with its amount and the reason. It is never dropped and never
+spread by a rule you did not write. A pool or level that does not validate is
+left out and named in `config_problems`; a misspelt `match` key is refused
+because it would otherwise match everything.
+
 ## What this does not do yet
 
 Being direct about the limits, because they matter when you are comparing tools.
@@ -128,12 +171,13 @@ Being direct about the limits, because they matter when you are comparing tools.
 platform" or "resources named `prod-api-*` are backend". If a resource is
 untagged, it is `unattributed`, and reporting is all you get.
 
-**No shared cost allocation.** There is no way to split a shared cluster, a NAT
-gateway, or a Datadog bill across teams by some ratio. Shared costs stay in
-`unattributed`.
+**Three fixed tag dimensions.** `team`, `service`, `environment`. Teams roll up
+into levels you name (see below), but there is no product, feature or customer
+dimension, which also means no cost-per-customer.
 
-**Three fixed dimensions.** `team`, `service`, `environment`. No product,
-feature, customer, or business unit, which also means no cost-per-customer.
+**Shared pools split at team grain.** A pool is spread over teams by direct
+cost, evenly, or by fixed weights. There is no usage-metered split yet (by
+requests, by pod hours, by bytes).
 
 **No account or subscription hierarchy.** Nothing falls back from resource tags
 to the account, subscription, project, or OU that contains the resource.

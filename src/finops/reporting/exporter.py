@@ -403,11 +403,17 @@ def build_html_report(
     if savings:
         pot = savings.get("potential_monthly_usd", 0)
         act = savings.get("acted_on_monthly_usd", 0)
-        ver = savings.get("verified_monthly_usd", 0)
+        # The green box is money measured leaving the bill. A confirmed change
+        # priced by estimate gets its own box and its own label. Both used to be
+        # one "Verified Savings" figure.
+        ver = savings.get("verified_bill_measured_monthly_usd", 0)
+        ver_est = savings.get("verified_estimated_monthly_usd", 0)
         stats_html = "<div style='display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px'>"
         stats_html += _stat_box("Open Potential", f"${pot:,.0f}/mo")
         stats_html += _stat_box("Acted On", f"${act:,.0f}/mo", _AMBER)
-        stats_html += _stat_box("Verified Savings", f"${ver:,.0f}/mo", _GREEN)
+        stats_html += _stat_box("Verified on the Bill", f"${ver:,.0f}/mo", _GREEN)
+        if ver_est:
+            stats_html += _stat_box("Confirmed, Estimated", f"${ver_est:,.0f}/mo", _AMBER)
         stats_html += "</div>"
         by_status = savings.get("by_status", {})
         rows = [[k.replace("_", " ").title(), str(v)] for k, v in by_status.items()]
