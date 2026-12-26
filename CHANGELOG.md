@@ -507,6 +507,12 @@ coding-agent spend a person can carry into a paid workspace.
   links getnable.com (two of them pointed at the GitHub repo). No image is
   fetched, so an air-gapped install renders the same. Numbers, findings and
   layout are unchanged. CSV exports stay data only.
+- **The nightly anomaly check reads history once.** It asked for each
+  series' baseline separately: one query for every service, account and
+  region that billed yesterday, so an estate with 3,000 series made 3,000
+  round trips to the database each night. It now reads the eight-week window
+  once and hands every series its own rows. The number of queries no longer
+  grows with the size of the estate. What is flagged is unchanged.
 
 ## 0.13.0 (2026-10-18)
 

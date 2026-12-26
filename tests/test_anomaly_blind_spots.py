@@ -237,3 +237,90 @@ def test_an_empty_fetch_writes_no_zero_rows(fresh_db, monkeypatch):
     asyncio.run(jobs._snapshot_all())
 
     assert _yesterday_rows("SQL Database") == []
+
+
+# ── one read for every series' history ───────────────────────────────────────
+
+
+def _seed_many(series: int, days: int = 30) -> list[tuple[str, str, str, str]]:
+    from finops.storage.snapshots import store_snapshots
+
+    keys = [("aws", f"Service {i}", "111", "us-east-1" if i % 2 else "eu-west-1")
+            for i in range(series)]
+    store_snapshots([
+        {"provider": p, "service": s, "account_id": a, "region": r,
+         "snapshot_date": date.today() - timedelta(days=n),
+         "amount_usd": 100.0 + i, "granularity": "DAILY"}
+        for i, (p, s, a, r) in enumerate(keys) for n in range(1, days + 1)
+    ])
+    return keys
+
+
+def test_the_bulk_read_gives_each_series_what_the_single_read_gives(fresh_db):
+    from finops.storage.snapshots import get_history, get_history_for_series
+
+    _seed_two_regions()
+    keys = _seed_many(5)
+    wanted = [*keys, ("azure", "Virtual Machines", "sub-1", "eastus"),
+              ("azure", "Virtual Machines", "sub-1", "westus")]
+    bulk = get_history_for_series(wanted, days=28)
+    assert set(bulk) == set(wanted)
+    for provider, service, account, region in wanted:
+        one = get_history(provider, service, account, days=28, region=region)
+        assert [(r["snapshot_date"], r["amount_usd"]) for r in one] == \
+            [(r["snapshot_date"], r["amount_usd"])
+             for r in bulk[(provider, service, account, region)]]
+
+
+def test_the_bulk_read_keeps_only_the_series_asked_for(fresh_db):
+    from finops.storage.snapshots import get_history_for_series
+
+    keys = _seed_many(6)
+    got = get_history_for_series(keys[:2], days=28)
+    assert set(got) == set(keys[:2])
+    assert get_history_for_series([], days=28) == {}
+    assert get_history_for_series([("aws", "No Such Service", "111", "us-east-1")]) == {}
+
+
+def test_the_nightly_check_reads_history_once_however_many_series_bill(fresh_db, monkeypatch):
+    """It used to ask for each series' history on its own: one query per
+    service, account and region. The number of reads must not grow with the
+    number of series."""
+    from sqlalchemy import event
+
+    from finops.scheduler import jobs
+    from finops.storage.db import get_engine
+
+    monkeypatch.setattr("finops.anomaly.detector.persist_anomaly", lambda a: (1, False))
+
+    def reads_for(series: int) -> int:
+        _seed_many(series)
+        seen: list[str] = []
+
+        def note(conn, cursor, statement, *rest):
+            if "cost_snapshots" in statement and statement.lstrip().upper().startswith("SELECT"):
+                seen.append(statement)
+
+        engine = get_engine()
+        event.listen(engine, "before_cursor_execute", note)
+        try:
+            asyncio.run(jobs._detect_and_alert())
+        finally:
+            event.remove(engine, "before_cursor_execute", note)
+        return len(seen)
+
+    few = reads_for(3)
+    many = reads_for(40)
+    assert few == many
+    assert many <= 2
+
+
+def test_a_history_handed_in_is_used_and_nothing_is_read(monkeypatch):
+    def boom(*a, **kw):
+        raise AssertionError("history was handed in; it must not be read again")
+
+    monkeypatch.setattr(seasonality, "get_history", boom)
+    history = _rows({n: 100.0 for n in range(1, 57)})
+    out = detect_with_seasonality("aws", "EC2", "123", TODAY, 10_000.0, history=history)
+    assert out is not None and out.direction == "spike"
+    assert detect_with_seasonality("aws", "EC2", "123", TODAY, 100.0, history=history) is None

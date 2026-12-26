@@ -29,6 +29,9 @@ from .detector import (
 from ..storage.snapshots import get_history
 
 _MIN_SAME_WEEKDAY_POINTS = 3  # need at least 3 same-weekday readings
+# 8 weeks: enough for 8 same-weekday samples. The nightly job reads this many
+# days for every series at once, so it lives here where both can see it.
+LOOKBACK_DAYS = 56
 
 
 def _same_weekday_amounts(
@@ -56,18 +59,24 @@ def detect_with_seasonality(
     account_id: str,
     snapshot_date: date,
     current_amount: float,
-    lookback_days: int = 56,  # 8 weeks — enough for 8 same-weekday samples
+    lookback_days: int = LOOKBACK_DAYS,
     region: str | None = None,
+    history: list[dict] | None = None,
 ) -> AnomalyResult | None:
     """
     Seasonality-aware detection. Lookback extended to 56 days (8 weeks) to
     collect enough same-weekday readings; falls back to rolling mean if sparse.
+
+    `history` is this series' daily rows over the lookback, oldest first, when
+    the caller already holds them (the nightly job reads every series at once).
+    Left as None, the rows are read here.
     """
     # No noise floor on today's amount. A drop from $4,000/day to $0 is the
     # signal that a pipeline or a backup stopped, and a floor here hid it. The
     # small-spend floor lives on the baseline side, where a series that never
     # cost more than a few dollars is ignored.
-    history = get_history(provider, service, account_id, days=lookback_days, region=region)
+    if history is None:
+        history = get_history(provider, service, account_id, days=lookback_days, region=region)
     today_iso = snapshot_date.isoformat()
     weekday = snapshot_date.weekday()
 

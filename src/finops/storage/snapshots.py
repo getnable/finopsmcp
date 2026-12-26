@@ -233,6 +233,45 @@ def get_history(
     return [dict(r._mapping) for r in rows]
 
 
+SeriesKey = tuple[str, str, str, str]   # provider, service, account_id, region
+
+
+def get_history_for_series(keys: Any, days: int = 28) -> dict[SeriesKey, list[dict[str, Any]]]:
+    """Daily rows for many series in one read, oldest first within each series.
+
+    The nightly detector checks every series that billed yesterday. Asking for
+    each one's history separately is one query per service, account and region:
+    thousands of round trips on a large estate, each walking the same index.
+    This reads the window once and hands every series its own rows.
+
+    Each row carries only what a baseline is built from, snapshot_date and
+    amount_usd, and only the series named in `keys` are kept, so the result
+    stays small however much else is in the table. A series with no rows in
+    the window is absent from the result.
+    """
+    from datetime import timedelta
+    wanted = set(keys)
+    if not wanted:
+        return {}
+    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    cols = (cost_snapshots.c.provider, cost_snapshots.c.service, cost_snapshots.c.account_id,
+            cost_snapshots.c.region, cost_snapshots.c.snapshot_date, cost_snapshots.c.amount_usd)
+    query = select(*cols).where(cost_snapshots.c.snapshot_date >= cutoff)
+    providers = {k[0] for k in wanted}
+    if len(providers) == 1:
+        # The common case, and it lets the (snapshot_date, provider) index do the work.
+        query = query.where(cost_snapshots.c.provider == next(iter(providers)))
+    query = query.order_by(cost_snapshots.c.snapshot_date)
+    out: dict[SeriesKey, list[dict[str, Any]]] = {}
+    engine = get_engine()
+    with engine.connect() as conn:
+        for provider, service, account_id, region, day, amount in conn.execute(query):
+            key = (provider, service, account_id, region)
+            if key in wanted:
+                out.setdefault(key, []).append({"snapshot_date": day, "amount_usd": amount})
+    return out
+
+
 def get_all_provider_history(provider: str, days: int = 28) -> list[dict[str, Any]]:
     from datetime import timedelta
     cutoff = (date.today() - timedelta(days=days)).isoformat()
