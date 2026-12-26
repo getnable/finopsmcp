@@ -249,7 +249,7 @@ def _seed_many(series: int, days: int = 30) -> list[tuple[str, str, str, str]]:
             for i in range(series)]
     store_snapshots([
         {"provider": p, "service": s, "account_id": a, "region": r,
-         "snapshot_date": (date.today() - timedelta(days=n)).isoformat(),
+         "snapshot_date": date.today() - timedelta(days=n),
          "amount_usd": 100.0 + i, "granularity": "DAILY"}
         for i, (p, s, a, r) in enumerate(keys) for n in range(1, days + 1)
     ])
