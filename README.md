@@ -142,7 +142,10 @@ nable org init            # propose, then ask the week-one questions
 nable org status          # what is confirmed, proposed, stale or in conflict, and spend coverage
 nable org questions       # the open questions, with the command that answers each
 nable org export --format json
+nable org schema          # the file format as a JSON Schema
 ```
+
+`nable org status` leads with coverage, the share of the last 30 days of spend that has a confirmed owner, and the path to 80%: the fewest open questions, most dollars first, that get there. The format is open and versioned, so any tool or agent can read a `nable.org/` folder without nable: [docs/ORG-MODEL.md](docs/ORG-MODEL.md) is the spec and [docs/org-model.schema.json](docs/org-model.schema.json) the JSON Schema.
 
 What a person confirms changes what nable does: guard asks name the owner ("Owned by payments (#payments-oncall)"), the guard takes the team for team budgets and per-team thresholds from the repo you work in, tickets carry the owner's team and channel, findings carry an owner, and attribution and prod or non-prod detection use your confirmed facts before any guess. Agents, adapters and the MCP tools can only propose; confirming takes a person at the CLI or a merged pull request. A guess may make nable more careful, never less. A `nable.org/` that arrives inside a cloned repo is read on top of your own model, and until you `nable org trust` it, its owners are shown as likely and its thresholds may only lower yours.
 

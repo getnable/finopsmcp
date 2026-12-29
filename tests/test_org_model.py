@@ -820,3 +820,99 @@ def test_importing_finops_org_stays_light(tmp_path):
         assert len(out) == 1, f"heavy modules imported: {out[1:]}"
         best = min(best or 99.0, float(out[0]))
     assert best < 0.5, f"import finops.org took {best * 1000:.0f} ms"
+
+
+# ── the path to the coverage target ──────────────────────────────────────────
+
+def _spend(accounts, teams=None):
+    from finops.org.coverage import Spend
+    return Spend(month="2026-08", through="2026-08-15", start="2026-07-17",
+                 accounts={("aws", a): usd for a, usd in accounts.items()},
+                 teams=teams or {}, read=["test"])
+
+
+def test_the_path_names_the_answers_that_reach_the_target(odir):
+    """$1,000 of spend, $500 confirmed. A $300 proposal and a $200 account
+    nobody owns: one answer reaches 80%, and the path stops there."""
+    org.set_fact(owner("aws_account:111111111111", "payments"), human("@lead"))
+    org.propose(owner("aws_account:222222222222", "search", confidence=0.7))
+    sp = _spend({"111111111111": 500.0, "222222222222": 300.0, "333333333333": 200.0})
+    path = org.path_to_target(org.load(), spend=sp)
+    assert path["pct_now"] == 50.0 and path["target_pct"] == 80.0
+    assert path["reached"] is True and path["pct_after"] == 80.0
+    assert [(s["kind"], s["gain_usd"], s["pct_after"]) for s in path["steps"]] == [
+        ("confirm", 300.0, 80.0)]
+    assert path["steps"][0]["command"].startswith("nable org confirm ")
+    assert "1 answer takes it to 80.0%, past the 80% target" in path["headline"]
+
+
+def test_the_path_prices_an_unowned_account_at_what_nothing_covers(odir):
+    org.set_fact(owner("aws_account:111111111111", "payments"), human("@lead"))
+    sp = _spend({"111111111111": 100.0, "222222222222": 700.0, "333333333333": 200.0})
+    path = org.path_to_target(org.load(), spend=sp)
+    assert path["pct_now"] == 10.0
+    assert [(s["kind"], s["gain_usd"], s["pct_after"]) for s in path["steps"]] == [
+        ("unowned", 700.0, 80.0)]
+    assert "nable org set owner --subject aws_account:222222222222" in path["steps"][0]["command"]
+
+
+def test_the_path_says_when_the_open_questions_fall_short(odir):
+    """Ten accounts of $100 nobody owns and room for two answers: 20%, said as short."""
+    sp = _spend({str(100000000000 + i): 100.0 for i in range(10)})
+    path = org.path_to_target(org.load(), spend=sp, max_steps=2)
+    assert len(path["steps"]) == 2 and path["reached"] is False and path["pct_after"] == 20.0
+    assert "The top 2 answers take it to 20.0%, short of the 80% target." in path["headline"]
+
+
+def test_a_yes_that_moves_no_spend_is_not_a_step(odir):
+    """A proposed threshold is a question, and answering it maps nothing to an owner."""
+    org.set_fact(owner("aws_account:111111111111", "payments"), human("@lead"))
+    org.propose(org.make_fact("environment", "aws_account:111111111111", {"env": "prod"},
+                              source="tags:x"))
+    org.propose(owner("aws_account:222222222222", "search"))
+    sp = _spend({"111111111111": 400.0, "222222222222": 600.0})
+    path = org.path_to_target(org.load(), spend=sp)
+    assert [s["gain_usd"] for s in path["steps"]] == [600.0]
+    assert path["pct_after"] == 100.0
+
+
+def test_the_path_is_empty_at_the_target_and_without_spend(odir):
+    org.set_fact(owner("aws_account:111111111111", "payments"), human("@lead"))
+    done = org.path_to_target(org.load(), spend=_spend({"111111111111": 10.0}))
+    assert done["reached"] is True and done["steps"] == []
+    assert "at or past the 80% target" in done["headline"]
+    from finops.org.coverage import Spend
+    none = org.path_to_target(org.load(), spend=Spend(not_read=["cost history: none"]))
+    assert none["pct_now"] is None and none["steps"] == [] and none["reached"] is False
+    assert "not read" in none["headline"]
+    assert "0%" not in none["headline"] and "100%" not in none["headline"]
+
+
+def test_the_projection_writes_nothing_and_leaves_the_model_as_it_was(odir):
+    org.propose(owner("aws_account:222222222222", "search"))
+    m = org.load()
+    before = sorted(p.read_text() for p in Path(odir).rglob("*.yaml"))
+    org.path_to_target(m, spend=_spend({"222222222222": 100.0}))
+    assert sorted(p.read_text() for p in Path(odir).rglob("*.yaml")) == before
+    assert [f.status for f in m.facts] == ["proposed"]
+    assert org.load().status_counts()["confirmed"] == 0
+
+
+def test_the_projection_cost_does_not_grow_with_the_number_of_questions(odir, monkeypatch):
+    """Coverage is read once per candidate that could move spend, and the
+    candidates are capped: 200 open proposals do not mean 200 passes."""
+    cov_mod = sys.modules["finops.org.coverage"]   # `org.coverage` is the function
+    for i in range(200):
+        org.propose(owner(f"aws_account:{100000000000 + i}", f"team{i}"))
+    sp = _spend({str(100000000000 + i): 1.0 for i in range(200)})
+    calls = {"n": 0}
+    real = cov_mod.coverage
+
+    def counting(*a, **k):
+        calls["n"] += 1
+        return real(*a, **k)
+
+    monkeypatch.setattr(cov_mod, "coverage", counting)
+    path = cov_mod.path_to_target(org.load(), spend=sp, max_steps=10)
+    assert len(path["steps"]) == 10
+    assert calls["n"] <= 3 * 10 + 2

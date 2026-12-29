@@ -507,6 +507,28 @@ coding-agent spend a person can carry into a paid workspace.
   links getnable.com (two of them pointed at the GitHub repo). No image is
   fetched, so an air-gapped install renders the same. Numbers, findings and
   layout are unchanged. CSV exports stay data only.
+- **Coverage says how far from the target, and which answers close it.**
+  `nable org status` and the `get_org_coverage` tool already reported the
+  share of the last 30 days of spend with a confirmed owner. They now add the
+  path to the 80% target: the fewest open questions, most dollars first, whose
+  answers get there, each with the command a person runs and the share once it
+  is answered ("55.0% of spend has a confirmed owner. 1 answer takes it to
+  80.0%, past the 80% target."). `org.path_to_target()` prices a question by
+  reading coverage again with its facts confirmed, in memory, so a yes that
+  moves no spend is not a step; nothing is written. The spend is read once
+  and shared, and at most 3 x max_steps questions are tried, so the cost does
+  not grow with the number of open proposals. With no cost history it says
+  the spend was not read and projects nothing.
+- **The org model's format is published.** `docs/ORG-MODEL.md` is the spec
+  for a `nable.org/` directory (files, the fact envelope, values by kind, and
+  the rules a reader must follow: only confirmed is the org's word, only a
+  person confirms, precedence, untrusted directories), and
+  `docs/org-model.schema.json` is its JSON Schema, draft 2020-12.
+  `nable org schema` prints it. The schema is generated from the model's own
+  constants (`finops.org.schema`, which imports nothing but the model), and
+  tests hold the published file equal to the generated one, pass every kind
+  of fact nable writes through it, and check that what the loader refuses it
+  refuses too.
 - **The nightly anomaly check reads history once.** It asked for each
   series' baseline separately: one query for every service, account and
   region that billed yesterday, so an estate with 3,000 series made 3,000

@@ -64,15 +64,29 @@ def get_org_model(kind: str | None = None, status: str | None = None) -> dict:
 @mcp.tool()
 def get_org_coverage() -> dict:
     """
-    How much of the latest month's spend has a confirmed owner, a proposed
+    How much of the last 30 days' spend has a confirmed owner, a proposed
     one, or none, by team, with the largest unowned accounts. Says "not read"
     when there is no cost history, rather than a percentage.
 
+    `headline` is the one sentence to lead with. `path_to_target` lists the
+    fewest open questions, most dollars first, that take the confirmed share
+    to the target (80%), each with the command a person runs to answer it and
+    the share once it is answered. Show the user those questions; only a
+    person answers them.
+
     Examples:
         - "How much of our spend has an owner?"
+        - "What do I need to answer to get ownership to 80%?"
     """
     from .. import org
-    return org.coverage()
+    from ..org.coverage import read_spend
+    m = org.load()
+    sp = read_spend()                     # once: coverage and the path share it
+    cov = org.coverage(m, spend=sp)
+    path = org.path_to_target(m, spend=sp, base=cov)
+    cov["path_to_target"] = path
+    cov["headline"] = path["headline"]
+    return cov
 
 
 @mcp.tool()

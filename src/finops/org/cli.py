@@ -245,6 +245,9 @@ def add_parser(sub) -> None:
     x.add_argument("--format", dest="org_format", choices=["yaml", "json"], default="yaml")
     x.add_argument("--out", dest="org_out", default=None, metavar="PATH")
 
+    osub.add_parser("schema", parents=[common], help="The file format as a JSON Schema, "
+                    "for any tool that reads or writes a nable.org directory")
+
     p.set_defaults(cmd="org")
 
 
@@ -453,8 +456,11 @@ def _authority_report(parsed, org) -> int:
 
 
 def _status_report(parsed, org) -> int:
+    from .coverage import read_spend
     m = org.load(parsed.org_dir)
-    cov = org.coverage(m)
+    sp = read_spend()                     # once: coverage and the path share it
+    cov = org.coverage(m, spend=sp)
+    path = org.path_to_target(m, spend=sp, base=cov)
     stale = m.stale()
     conflicts = m.conflicts()
     exists = m.dir.is_dir()
@@ -472,7 +478,8 @@ def _status_report(parsed, org) -> int:
                           "approvals": [f.summary() for f in approvals],
                           "layers": [layer.to_dict() for layer in m.layers],
                           "counts": m.status_counts(), "by_kind": m.kind_counts(),
-                          "coverage": cov, "stale": [f.summary() for f in stale],
+                          "coverage": cov, "path_to_target": path,
+                          "stale": [f.summary() for f in stale],
                           "conflicts": [{"confirmed": w.summary(),
                                          ("confirmed_too" if p.confirmed else "proposed"):
                                          p.summary()} for w, p in conflicts],
@@ -495,6 +502,10 @@ def _status_report(parsed, org) -> int:
     for kind, kc in sorted(m.kind_counts().items()):
         _print(f"    {kind}: " + ", ".join(f"{n} {s}" for s, n in kc.items() if n))
     _print(f"  coverage: {cov['summary']}")
+    if cov.get("basis") == "spend":
+        _print(f"  target: {path['headline']}")
+        for i, step in enumerate(path["steps"][:5], 1):
+            _print(f"    {i}. {step['command']}  (to {step['pct_after']}%)")
     if freezes:
         _print(f"  freezes: {len(freezes)}")
         for f, state, how in freezes:
@@ -1142,6 +1153,10 @@ def run(parsed) -> int:
             return _questions(parsed, org)
         if action == "export":
             return _export(parsed, org)
+        if action == "schema":
+            from .schema import json_schema_text
+            sys.stdout.write(json_schema_text())
+            return 0
         if action == "trust":
             return _trust(parsed, org)
         if action == "authority":

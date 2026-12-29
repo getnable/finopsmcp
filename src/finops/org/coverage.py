@@ -29,13 +29,20 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from .model import ACCOUNT_KINDS, OrgModel, Subject
+from .model import ACCOUNT_KINDS, Fact, OrgModel, Subject
 
 _PROVIDER_KIND = {"aws": "aws_account", "gcp": "gcp_project", "azure": "azure_subscription"}
 _UNATTRIBUTED = ("", "unattributed", "untagged", "unknown", "none")
 
 
 WINDOW_DAYS = 30
+# The share of spend with a confirmed owner the org model is built to reach
+# (the Phase 1 exit above). path_to_target() says how many answers away it is.
+TARGET_PCT = 80.0
+# The fact kinds an owner is read through. A yes to any other kind (a
+# threshold, a freeze, an environment) moves no spend to an owner, so the
+# projection never spends a pass on one.
+_OWNERSHIP_FACTS = frozenset({"owner", "team", "tag_key", "tag_alias"})
 # A provider whose latest day is further behind the others than this has
 # stopped reporting: it no longer holds the window back, and is named.
 _STALE_DAYS = 10
@@ -282,3 +289,109 @@ def _subject_counts(model: OrgModel) -> dict[str, int]:
             prop += 1
     return {"total": len(subjects), "confirmed_owner": conf, "proposed_owner": prop,
             "unowned": len(subjects) - conf - prop}
+
+
+# ── how far from the target, and which answers close it ──────────────────────
+
+def _as_confirmed(model: OrgModel, facts: list[Fact]) -> OrgModel:
+    """`model` as it would read if a person said yes to `facts`. In memory
+    only: nothing is written, and the result is for arithmetic, never for an
+    answer about who owns what."""
+    from dataclasses import replace
+
+    from .model import local_today
+    swap = {id(f): replace(f, status="confirmed", confirmed_by="projection",
+                           confirmed_at=local_today().isoformat())
+            for f in facts}
+    return OrgModel([swap.get(id(f), f) for f in model.facts], dir=model.dir,
+                    dir_source=model.dir_source, layers=model.layers, refused=model.refused)
+
+
+def path_to_target(model: OrgModel | None = None, *, spend: Spend | None = None,
+                   base: dict[str, Any] | None = None, target_pct: float = TARGET_PCT,
+                   max_steps: int = 10) -> dict[str, Any]:
+    """The fewest open questions, most dollars first, whose answers take the
+    confirmed share of spend to `target_pct`.
+
+    {target_pct, pct_now, pct_after, reached, steps: [{question, command,
+    pct_after, gain_usd}], headline}. Each step's pct_after is cumulative: the
+    share once that question and every one before it is answered yes. With no
+    spend to read there are no steps, `pct_now` is None and the headline says
+    the spend was not read: a projection from nothing would be a made-up number.
+
+    A question that proposes facts is priced by reading coverage again with
+    those facts confirmed, so a yes that moves nothing (the account already
+    has a confirmed owner; the fact is about a threshold) is not a step. An
+    unowned account has no proposal to confirm; naming its owner covers at
+    least the dollars nothing covers today, and that is what it is priced at.
+
+    Cost: one coverage pass per candidate question that could move spend, and
+    at most 3 x max_steps candidates are tried, each pass linear in the facts
+    and accounts. The spend is read once, by the caller or here.
+    """
+    if model is None:
+        from .store import load
+        model = load()
+    sp = spend if spend is not None else read_spend()
+    now = base if base is not None else coverage(model, spend=sp)
+    out: dict[str, Any] = {"target_pct": target_pct, "pct_now": now.get("pct_confirmed"),
+                           "pct_after": now.get("pct_confirmed"), "reached": False,
+                           "steps": []}
+    total = now.get("spend_total")
+    if now.get("basis") != "spend" or not total:
+        out["headline"] = now.get("summary") or "spend coverage: not read"
+        return out
+    confirmed = float(now["spend_confirmed_owner"])
+    if 100.0 * confirmed / total >= target_pct:
+        out["reached"] = True
+        out["headline"] = (f"{now['pct_confirmed']}% of spend has a confirmed owner: "
+                           f"at or past the {target_pct:g}% target.")
+        return out
+
+    from .questions import questions
+    steps: list[dict[str, Any]] = []
+    sim, named = model, 0.0          # facts said yes to so far; dollars owners were named for
+    for q in questions(3 * max_steps, model=model, spend=sp):
+        if len(steps) >= max_steps or 100.0 * confirmed / total >= target_pct:
+            break
+        if q.kind == "unowned":
+            gain = float(q.dollars_monthly or 0.0)
+            if gain > 0.005:
+                named += gain
+        elif q.kind in ("bulk", "confirm"):
+            keys = q.keys or ([q.key] if q.key else [])
+            facts = [f for k in keys for f in sim.find(k)
+                     if f.status == "proposed" and f.fact in _OWNERSHIP_FACTS]
+            if not facts:
+                continue
+            trial = _as_confirmed(sim, facts)
+            after = float(coverage(trial, spend=sp)["spend_confirmed_owner"]) + named
+            gain = after - confirmed
+            if gain > 0.005:
+                sim = trial
+        else:
+            continue                 # a conflict or a recheck moves no spend to an owner
+        if gain <= 0.005:
+            continue
+        confirmed = min(confirmed + gain, float(total))
+        steps.append({"question": q.text, "command": q.command, "kind": q.kind,
+                      "gain_usd": round(gain, 2), "pct_after": _pct(confirmed, total)})
+    out["steps"] = steps
+    out["pct_after"] = _pct(confirmed, total)
+    out["reached"] = 100.0 * confirmed / total >= target_pct
+    n = len(steps)
+    if not n:
+        out["headline"] = (f"{now['pct_confirmed']}% of spend has a confirmed owner, short of "
+                           f"the {target_pct:g}% target, and no open question would raise it: "
+                           "`nable org init` proposes owners from what it can read, and "
+                           "`nable org set owner` states one.")
+    elif out["reached"]:
+        out["headline"] = (f"{now['pct_confirmed']}% of spend has a confirmed owner. "
+                           f"{n} answer{'s' if n != 1 else ''} take{'' if n != 1 else 's'} it to "
+                           f"{out['pct_after']}%, past the {target_pct:g}% target.")
+    else:
+        out["headline"] = (f"{now['pct_confirmed']}% of spend has a confirmed owner. The "
+                           f"top {n} answer{'s' if n != 1 else ''} take{'' if n != 1 else 's'} "
+                           f"it to {out['pct_after']}%, short of the {target_pct:g}% target.")
+    return out
+

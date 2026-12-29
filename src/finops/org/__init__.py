@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .coverage import coverage
+from .coverage import TARGET_PCT, coverage, path_to_target
 from .legacy import legacy_facts
 from .model import (
     CANONICAL_TAG_KEYS,
@@ -73,11 +73,11 @@ from .store import (
 
 __all__ = [
     "ADAPTERS", "CANONICAL_TAG_KEYS", "ENVIRONMENTS", "FACT_KINDS", "FILE_FOR_KIND",
-    "ORG_DIR_NAME", "STATUSES", "SUBJECT_KINDS", "AdapterRun", "Fact", "FactError",
+    "ORG_DIR_NAME", "STATUSES", "SUBJECT_KINDS", "TARGET_PCT", "AdapterRun", "Fact", "FactError",
     "HumanDecision", "Layer", "OrgError", "OrgModel", "Question", "Resolved", "Subject",
     "bulk_digest", "bulk_facts", "confirm", "confirm_many", "coverage", "environment_of",
     "export", "fact_key", "git_root", "import_legacy", "is_trusted", "layers",
-    "legacy_facts", "load", "make_fact", "owner_of", "propose", "propose_many", "questions",
+    "legacy_facts", "load", "make_fact", "owner_of", "path_to_target", "propose", "propose_many", "questions",
     "reject", "reject_many", "remote_url", "repo_identity", "repo_path_of", "repo_subject",
     "resolve_dir", "run_adapters", "set_fact", "subject_of", "team_for_tags",
     "threshold_for", "trust", "trusted_repos",
