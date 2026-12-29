@@ -72,7 +72,7 @@ instance metadata.
 | `nable ai-costs` | nothing connected; `not_connected` lists the providers | the split | 1 |
 | `nable budget` / `budget refresh` | budgets against month-to-date spend; refresh rewrites the guard's figure | `{"ok", "budgets", ...}` | 0 |
 | `nable budget ci-gate --fail-on-breach` | see [Exit codes](#exit-codes); no history is "cannot check" | `{"ok", "exit_code", "breached", "cannot_check", ...}` | 0, 1, 2 |
-| `nable org status` (`review`, `questions`, `export`) | the org model | yes | 0 |
+| `nable org status` (`review`, `questions`, `export`, `schema`) | the org model | yes | 0 |
 | `nable learn list`, `nable pack list` | lessons; installed packs | yes | 0 |
 | `nable doctor`, `finops-doctor` | every check, with the fix for each failure | a list of checks | 0, 1 |
 | `finops-doctor --version` | `finops-doctor (finops-mcp) 0.13.0` | | 0 |

@@ -1,0 +1,742 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/getnable/finopsmcp/main/docs/org-model.schema.json",
+  "title": "nable org model v1",
+  "description": "One file of a nable.org directory: a list of facts about who owns what cloud and AI spend. One file per kind of fact: owner in owners.yaml, team in teams.yaml, environment in environments.yaml, tag_key in tags.yaml, tag_alias in tags.yaml, account in accounts.yaml, threshold in policy.yaml, freeze in freezes.yaml, approval in approvals.yaml, ai_budget in budgets.yaml, authority in authority.yaml. Keys this schema does not name are allowed and kept.",
+  "x-header": "# nable org model v1",
+  "x-files": {
+    "owner": "owners.yaml",
+    "team": "teams.yaml",
+    "environment": "environments.yaml",
+    "tag_key": "tags.yaml",
+    "tag_alias": "tags.yaml",
+    "account": "accounts.yaml",
+    "threshold": "policy.yaml",
+    "freeze": "freezes.yaml",
+    "approval": "approvals.yaml",
+    "ai_budget": "budgets.yaml",
+    "authority": "authority.yaml"
+  },
+  "type": "array",
+  "items": {
+    "$ref": "#/$defs/fact"
+  },
+  "$defs": {
+    "fact": {
+      "type": "object",
+      "required": [
+        "fact",
+        "subject",
+        "value",
+        "source"
+      ],
+      "properties": {
+        "fact": {
+          "enum": [
+            "owner",
+            "team",
+            "environment",
+            "tag_key",
+            "tag_alias",
+            "account",
+            "threshold",
+            "freeze",
+            "approval",
+            "ai_budget",
+            "authority"
+          ],
+          "description": "What kind of statement this is."
+        },
+        "subject": {
+          "type": "object",
+          "required": [
+            "kind",
+            "id"
+          ],
+          "description": "What the fact is about.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "aws_account",
+                "gcp_project",
+                "azure_subscription",
+                "k8s_namespace",
+                "repo_path",
+                "service",
+                "tag_value",
+                "resource",
+                "team",
+                "org",
+                "environment",
+                "person",
+                "action_class"
+              ]
+            },
+            "id": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            }
+          }
+        },
+        "value": {
+          "type": "object",
+          "description": "What is said about the subject. Its shape depends on `fact`."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where the evidence is, for example codeowners:infra/payments/ or human."
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.5,
+          "description": "How sure the proposer was."
+        },
+        "status": {
+          "enum": [
+            "proposed",
+            "confirmed",
+            "rejected",
+            "expired"
+          ],
+          "default": "proposed",
+          "description": "Only confirmed is the org's word. A proposal is a guess waiting for a person."
+        },
+        "proposed_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "confirmed_by": {
+          "type": "string",
+          "description": "Who decided it, confirmed or rejected."
+        },
+        "confirmed_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "review_after": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "A confirmed fact past this day is stale: still used, and asked again."
+        },
+        "dollars_monthly": {
+          "type": "number",
+          "description": "Monthly spend the fact governs, if known."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "owner"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "properties": {
+                  "team": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "channel": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "people": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": [
+                  "team"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "team"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "subject": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "team"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "channel": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "parent": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "aliases": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "people": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "environment"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "properties": {
+                  "env": {
+                    "enum": [
+                      "prod",
+                      "nonprod",
+                      "dr",
+                      "sandbox",
+                      "shared",
+                      "unknown"
+                    ]
+                  }
+                },
+                "required": [
+                  "env"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "tag_key"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "subject": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "org"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "properties": {
+                      "canonical": {
+                        "enum": [
+                          "team",
+                          "environment",
+                          "service",
+                          "cost_center",
+                          "owner"
+                        ]
+                      },
+                      "keys": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "canonical",
+                      "keys"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "tag_alias"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "subject": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "tag_value"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "properties": {
+                      "canonical_key": {
+                        "enum": [
+                          "team",
+                          "environment",
+                          "service",
+                          "cost_center",
+                          "owner"
+                        ]
+                      },
+                      "canonical_value": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "canonical_key",
+                      "canonical_value"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "account"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "subject": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "aws_account",
+                          "gcp_project",
+                          "azure_subscription"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "business_unit": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "cost_center": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "threshold"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "subject": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "team",
+                          "environment",
+                          "org"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "properties": {
+                      "max_auto_monthly_usd": {
+                        "type": "number"
+                      },
+                      "velocity_cap_usd": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "max_auto_monthly_usd"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "velocity_cap_usd"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "freeze"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "subject": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "org",
+                          "team",
+                          "environment",
+                          "aws_account",
+                          "gcp_project",
+                          "azure_subscription"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "properties": {
+                      "start": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "end": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "reason": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "mode": {
+                        "enum": [
+                          "ask",
+                          "deny"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "start",
+                      "end",
+                      "reason"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "approval"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "subject": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "team",
+                          "environment"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "properties": {
+                      "action_classes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "minItems": 1
+                      },
+                      "approvers": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "minItems": 1
+                      },
+                      "min": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "change_ticket": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "action_classes",
+                      "approvers"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "ai_budget"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "subject": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "team",
+                          "person",
+                          "org"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "properties": {
+                      "monthly_usd": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "per_person_usd": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      }
+                    },
+                    "required": [
+                      "monthly_usd"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fact": {
+                "const": "authority"
+              }
+            },
+            "required": [
+              "fact"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "subject": {
+                    "properties": {
+                      "kind": {
+                        "const": "action_class"
+                      },
+                      "id": {
+                        "enum": [
+                          "rds_ri",
+                          "elasticache_ri",
+                          "database_savings_plan",
+                          "tag",
+                          "ticket",
+                          "offhours_schedule"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "value": {
+                    "properties": {
+                      "rung": {
+                        "enum": [
+                          "off",
+                          "recommend",
+                          "approve_each",
+                          "bounded"
+                        ]
+                      },
+                      "approvers": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "expires": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                      }
+                    },
+                    "required": [
+                      "rung"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
