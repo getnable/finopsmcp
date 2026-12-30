@@ -311,13 +311,16 @@ def _snap(provider, account, service, amount, day=None):
 def test_check_all_budgets_writes_the_summary_the_guard_reads(isolated_db):
     from finops.budget.enforcer import check_all_budgets, create_budget
     _snap("aws", "111", "Amazon Elastic Compute Cloud - Compute", 4_000.0)
-    create_budget("AWS", "provider", 4_100.0, scope_value="aws")
+    # $10 of headroom: the two instances cost more than that in one day, so
+    # they break the budget on the last day of the month too. With $100 they
+    # did not on its last two days, and the guard rightly named no budget.
+    create_budget("AWS", "provider", 4_010.0, scope_value="aws")
     check_all_budgets()
     doc = bs.read_summary()
     assert doc is not None and bs.freshness(doc)["state"] == "fresh"
     assert doc["spend_through"] == _today().isoformat()
     (b,) = doc["budgets"]
-    assert (b["name"], b["spent"], b["limit"]) == ("AWS", 4_000.0, 4_100.0)
+    assert (b["name"], b["spent"], b["limit"]) == ("AWS", 4_000.0, 4_010.0)
     v = g.gate_command("aws ec2 run-instances --instance-type m5.4xlarge --count 2")
     assert v["decision"] == "ask" and "'AWS' budget" in v["reason"]
 

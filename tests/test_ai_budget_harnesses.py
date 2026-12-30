@@ -95,6 +95,17 @@ def _rollout(codex_home, thread, lines, created="2026-09-24T10-00-00"):
 
 
 @pytest.fixture(autouse=True)
+def _mid_month(monkeypatch):
+    """A Cursor read starts a day before the month does and asks in spans of
+    30 days, so on the last two days of a 31-day month it is two requests,
+    not one. The tests here count requests and answer every request with the
+    same events, so on those days they counted twice. The month starts ten
+    days ago for them, whatever day they run on."""
+    start = time.time() - 10 * 86400
+    monkeypatch.setattr(ab, "_month_start_epoch", lambda: start)
+
+
+@pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("FINOPS_DATA_DIR", str(tmp_path / "data"))
