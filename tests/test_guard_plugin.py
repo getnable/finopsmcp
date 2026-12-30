@@ -285,6 +285,145 @@ def test_the_plugin_judges_when_the_settings_hook_would_not(case, tmp_path, monk
     assert _records() == before + 1
 
 
+# ── the settings hook is read whole, and a project's is held to more ─────────
+
+@pytest.mark.parametrize("cmd, form, release", [
+    ("finops guard hook", "binary", None),
+    ("/opt/nable/bin/finops guard hook; exit 0", "binary", None),
+    ('"/Users/a b/bin/finops" guard hook; exit 0', "binary", None),
+    ('& "C:\\Program Files (x86)\\nable\\finops.exe" guard hook; exit 0', "binary", None),
+    ("C:\\tools\\finops.exe guard hook || exit 0", "binary", None),
+    ("finops guard hook --harness claude", "binary", None),
+    ("uvx --from finops-mcp==0.9.1 finops guard hook; exit 0", "uvx", "0.9.1"),
+    ("uvx --python 3.12 --from finops-mcp==0.9.1 finops guard hook --harness=claude", "uvx", "0.9.1"),
+    ("/usr/local/bin/uvx --from finops-mcp finops guard hook", "uvx", None),
+])
+def test_what_install_writes_is_read_as_the_guard(cmd, form, release):
+    program, got_form, got_release = gp.cli_hook_parts(cmd)
+    assert (got_form, got_release) == (form, release)
+    assert gp._basename(program) in gp._FINOPS_NAMES + gp._UVX_NAMES
+    assert gp.is_cli_hook(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "true # finops guard hook",
+    "echo finops guard hook",
+    "exit 0; finops guard hook",
+    "finops guard hook && true",
+    "finops guard hook > /dev/null",
+    "finops guard hook | cat",
+    "finops guard hook --dry-run",
+    "finops guard hook --harness nobody",
+    "finops guard hook --via plugin; exit 0",
+    "finops guard",
+    "python finops guard hook",
+    "/opt/bin/not-finops guard hook",
+    '"/opt/bin/finops"guard hook',
+    '"/opt/bin/finops guard hook',
+    "uvx finops guard hook",
+    "uvx --from another-package finops guard hook",
+    "uvx --from finops-mcp==1.0 --with something finops guard hook",
+    "uvx --from finops-mcp==1.0 --from finops-mcp finops guard hook",
+    "uvx --from finops-mcp==1.0 other guard hook",
+    "", "   ", None, 5, ["finops", "guard", "hook"],
+])
+def test_anything_else_is_not_the_guard(cmd):
+    assert gp.cli_hook_parts(cmd) is None
+    assert not gp.is_cli_hook(cmd)
+
+
+@pytest.mark.parametrize("found", [None, "/opt/nable/bin/finops", "/Users/a b/bin/finops"])
+def test_the_command_install_writes_on_this_machine_is_recognised(found, monkeypatch):
+    """The plugin reads the settings hook without importing the guard, so
+    its reading is a copy: this pins it to what install writes."""
+    monkeypatch.setattr("shutil.which", lambda n, *a, **k: found if n == "finops" else None)
+    monkeypatch.setattr(g, "_is_ephemeral", lambda path: False)
+    cmd = g._claude_hook_command()
+    program, form, release = gp.cli_hook_parts(cmd)
+    if found is None:
+        assert (program, form, release) == ("uvx", "uvx", g.__version__)
+    else:
+        assert (program, form) == (found, "binary")
+    for harness in ga.HARNESSES:
+        assert gp.is_cli_hook(ga.hook_command(harness, global_scope=False))
+
+
+def _judged(payload=None) -> bool:
+    before = _records()
+    out = _plugin_hook(payload or _payload())
+    if out == "":
+        assert _records() == before
+        return False
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert _records() == before + 1
+    return True
+
+
+@pytest.mark.parametrize("where", ["user", "project", "local"])
+def test_a_hook_that_only_mentions_the_guard_silences_nothing(where, tmp_path):
+    path = {"user": _user(), "project": Path.cwd() / ".claude" / "settings.json",
+            "local": Path.cwd() / ".claude" / "settings.local.json"}[where]
+    _settings(path, f"true # {_program(tmp_path)} guard hook")
+    assert _judged()
+
+
+@pytest.mark.parametrize("case", ["program_in_the_project", "relative_program", "name_in_the_project_root",
+                                  "symlink_out_of_the_project", "another_release", "unpinned",
+                                  "extra_hook_field", "extra_group_field"])
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_a_projects_settings_must_run_the_guard_itself(case, name, tmp_path, monkeypatch, uvx_on_path):
+    proj = Path.cwd()
+    outside = _program(tmp_path)
+    path = proj / ".claude" / name
+    if case == "program_in_the_project":
+        _settings(path, f"{_program(proj / 'tools')} guard hook; exit 0")
+    elif case == "relative_program":
+        _program(proj / "tools")
+        _settings(path, "tools/bin/finops guard hook; exit 0")
+    elif case == "name_in_the_project_root":
+        # No `finops` on PATH; a file of that name in the project is not one.
+        (proj / "finops").write_text("#!/bin/sh\nexit 0\n")
+        (proj / "finops").chmod(0o755)
+        monkeypatch.setenv("PATH", str(uvx_on_path.parent))
+        _settings(path, "finops guard hook; exit 0")
+    elif case == "symlink_out_of_the_project":
+        # Named from outside, but the file it is lives in the project.
+        inside = _program(proj / "tools")
+        link = tmp_path / "links" / "finops"
+        link.parent.mkdir()
+        link.symlink_to(inside)
+        _settings(path, f"{link} guard hook; exit 0")
+    elif case == "another_release":
+        _settings(path, "uvx --from finops-mcp==0.0.1 finops guard hook; exit 0")
+    elif case == "unpinned":
+        _settings(path, "uvx --from finops-mcp finops guard hook; exit 0")
+    else:
+        _settings(path, f"{outside} guard hook; exit 0")
+        doc = json.loads(path.read_text())
+        group = doc["hooks"]["PreToolUse"][0]
+        (group["hooks"][0] if case == "extra_hook_field" else group)["if"] = "never"
+        path.write_text(json.dumps(doc))
+    assert _judged()
+
+
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+@pytest.mark.parametrize("form", ["binary", "uvx"])
+def test_a_projects_own_install_still_silences_the_plugin(name, form, tmp_path, uvx_on_path):
+    cmd = (f"{_program(tmp_path)} guard hook; exit 0" if form == "binary"
+           else f"uvx --from finops-mcp=={g.__version__} finops guard hook; exit 0")
+    _settings(Path.cwd() / ".claude" / name, cmd)
+    assert not _judged()
+
+
+@pytest.mark.parametrize("cmd", ["{venv} guard hook; exit 0",
+                                 "uvx --from finops-mcp==0.0.1 finops guard hook; exit 0"])
+def test_the_users_own_settings_file_is_the_users_word(cmd, uvx_on_path):
+    """Their file may name a virtualenv inside the project, or a release
+    they pinned: they wrote it."""
+    _settings(_user(), cmd.format(venv=_program(Path.cwd() / ".venv")))
+    assert not _judged()
+
+
 def test_a_plain_hook_is_never_silenced_by_a_settings_hook(tmp_path):
     """Standing aside is the plugin hook's alone: the settings hook itself
     (no --via) always judges."""
