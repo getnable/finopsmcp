@@ -561,6 +561,13 @@ coding-agent spend a person can carry into a paid workspace.
   the dashboard and the Slack and Teams digests print the bill-measured
   figure under "verified" and show confirmed changes priced by estimate
   separately.
+- **`explain_cost_change` answers without business metrics.** With none on
+  file its whole answer was "No business metrics on file." It now returns
+  what `explain_recent_cost_drivers` returns for the same window (the net
+  change, the services that rose and fell, billing timing), with
+  `business_context.available: false` and what recording metrics with
+  `set_business_metrics()` would add. With metrics on file the answer is
+  unchanged.
 - **Shared costs and roll-ups.** `tag_rules.yaml` takes two new sections.
   `shared_costs` names pools (matched on team, service, account, provider or
   environment) and how each is spread over teams: in proportion to direct
