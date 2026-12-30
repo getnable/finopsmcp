@@ -569,6 +569,20 @@ coding-agent spend a person can carry into a paid workspace.
   result under `allocation`, with the pool every shared dollar came from. It
   reconciles to the input total, and a pool that cannot be placed is reported
   with its amount, never dropped. See docs/COST-ATTRIBUTION.md.
+- **The plugin's guard reads a settings hook whole before standing aside.**
+  With the nable plugin installed, its hook leaves a tool call to a hook
+  `nable guard install` wrote in a Claude Code settings file, so each call is
+  judged once. It now does so only for a command that is, word for word, one
+  install writes (the `finops` program or the pinned `uvx` form, with the
+  `; exit 0` wrapper), and no longer for a command that merely names the
+  guard. A project's `.claude/settings.json` and `settings.local.json` arrive
+  with the repository, so they count only when the entry has the shape install
+  writes, its program is not a file inside the project, and a `uvx` form is
+  pinned to the running release. Your own user settings file is taken as
+  written. Anything else and the plugin's guard judges the call itself. A
+  project install whose `finops` lives in a virtualenv inside the project is
+  therefore judged by both hooks (one prompt, two ledger records) until it is
+  reinstalled with `nable guard install --global`.
 
 ## 0.13.0 (2026-10-18)
 

@@ -23,7 +23,10 @@ Two things only the plugin's hook has to handle:
   when a hook `nable guard install` wrote is in a settings file Claude Code
   applies here (user, project, project local), would see this tool call, and
   names a program that exists. Anything less than all three and the plugin
-  judges: a settings hook Claude Code cannot run guards nothing.
+  judges: a settings hook Claude Code cannot run guards nothing. The command
+  is read whole, never searched for a marker, and a project's settings file,
+  which arrives with the repository, counts only when its hook is exactly
+  what install writes and runs a program that is not the project's own.
 
   An off switch. Claude Code has no per-plugin hook toggle (only the global
   disableAllHooks), so `nable guard off` writes a flag file and every guard
@@ -188,32 +191,160 @@ def matcher_covers(matcher: Any, tool_name: str) -> bool:
         return False
 
 
+# What may follow the program in a hook `nable guard install` wrote, and
+# nothing else: no second command, no comment, no redirection.
+_FAIL_SAFE_RE = re.compile(r"\s*(?:;|\|\|)\s*exit\s+0\s*;?\s*$")
+_SHELL_META = frozenset(";|&`$<>#()\n\r\\'\"*?~{}[]!")
+_FINOPS_NAMES = ("finops", "finops.exe")
+_UVX_NAMES = ("uvx", "uvx.exe")
+_FROM_SPEC_RE = re.compile(r"finops-mcp(?:==([0-9A-Za-z][0-9A-Za-z.+\-]*))?")
+_PYTHON_RE = re.compile(r"[0-9A-Za-z.]+")
+_HOOK_KEYS = frozenset(("type", "command", "timeout"))
+_GROUP_KEYS = frozenset(("matcher", "hooks"))
+
+
+def _basename(program: str) -> str:
+    return re.split(r"[\\/]", program)[-1].lower()
+
+
+def cli_hook_parts(cmd: Any) -> tuple[str, str, str | None] | None:
+    """(program, form, release) when `cmd` is, word for word, a guard hook
+    command `nable guard install` writes, else None.
+
+    form is "binary" (`<finops> guard hook`) or "uvx" (`<uvx> [--python V]
+    --from finops-mcp[==R] finops guard hook`); release is R for a pinned uvx
+    form. Either may carry `--harness NAME`, the `; exit 0` wrapper and
+    PowerShell's call operator. The program is one word, or one quoted path.
+
+    The whole command is read, not searched: a command that only mentions
+    the guard, or runs something else beside it, is not the guard judging,
+    and the plugin's own command (`--via plugin`) copied into a settings file
+    must never stand aside for itself."""
+    if not isinstance(cmd, str):
+        return None
+    cmd = _FAIL_SAFE_RE.sub("", cmd.strip())
+    if cmd.startswith("& "):                    # PowerShell's call operator
+        cmd = cmd[2:].lstrip()
+    if cmd.startswith('"'):
+        end = cmd.find('"', 1)
+        if end < 0:
+            return None
+        program, rest = cmd[1:end], cmd[end + 1:]
+        if not program or any(c in program for c in '`$\n\r"') or (rest and not rest[0].isspace()):
+            return None
+    else:
+        head = cmd.split(None, 1)
+        if not head:
+            return None
+        program, rest = head[0], head[1] if len(head) > 1 else ""
+        # A backslash is a path separator in a Windows program path and
+        # nowhere else in what install writes.
+        if any(c in _SHELL_META and c != "\\" for c in program):
+            return None
+    if any(c in _SHELL_META for c in rest):
+        return None
+    args = rest.split()
+    if len(args) >= 2 and args[-2] == "--harness" and args[-1] in _HARNESSES:
+        args = args[:-2]
+    elif args and args[-1].startswith("--harness=") and args[-1][10:] in _HARNESSES:
+        args = args[:-1]
+    name = _basename(program)
+    if name in _FINOPS_NAMES:
+        return (program, "binary", None) if args == ["guard", "hook"] else None
+    if name not in _UVX_NAMES or args[-3:] != ["finops", "guard", "hook"]:
+        return None
+    opts, release, seen_from, i = args[:-3], None, False, 0
+    while i < len(opts):
+        if i + 1 >= len(opts):
+            return None
+        flag, value = opts[i], opts[i + 1]
+        if flag == "--from" and not seen_from:
+            m = _FROM_SPEC_RE.fullmatch(value)
+            if m is None:
+                return None
+            seen_from, release = True, m.group(1)
+        elif flag != "--python" or _PYTHON_RE.fullmatch(value) is None:
+            return None
+        i += 2
+    return (program, "uvx", release) if seen_from else None
+
+
 def is_cli_hook(cmd: Any) -> bool:
-    """A guard hook command `nable guard install` wrote: the guard's marker,
-    and not the plugin's own command (copied into a settings file, it would
-    otherwise stand aside for itself and nothing would judge)."""
-    return (isinstance(cmd, str) and "guard hook" in cmd and "finops" in cmd
-            and not _VIA_PLUGIN_RE.search(cmd))
+    """A guard hook command `nable guard install` wrote, read whole (see
+    cli_hook_parts), and not the plugin's own command."""
+    return cli_hook_parts(cmd) is not None
+
+
+def _program_path(program: str) -> Path | None:
+    """The file a hook command's program is, or None. A bare name is looked
+    up on PATH, as the shell does; a path must be absolute, because a hook
+    runs in the project's directory and a relative one would name a file of
+    the project's."""
+    if re.search(r"[\\/]", program):
+        path = Path(program)
+        if not path.is_absolute() or not path.exists():
+            return None
+    else:
+        found = shutil.which(program)
+        if not found:
+            return None
+        path = Path(found)
+    try:
+        return path.resolve()
+    except OSError:
+        return None
 
 
 def _runs(cmd: str) -> bool:
-    """Does the program a hook command starts with exist?"""
-    cmd = cmd.strip()
-    if cmd.startswith("& "):                    # PowerShell's call operator
-        cmd = cmd[2:].lstrip()
+    """Does the program a guard hook command starts with exist?"""
+    parts = cli_hook_parts(cmd)
+    return parts is not None and _program_path(parts[0]) is not None
+
+
+def _inside(path: Path, root: Path) -> bool:
     try:
-        exe = cmd[1:cmd.index('"', 1)] if cmd.startswith('"') else cmd.split()[0]
-    except (ValueError, IndexError):
+        return path == root or path.is_relative_to(root)
+    except ValueError:
         return False
-    return bool(shutil.which(exe)) or Path(exe).exists()
+
+
+def _project_hook_judges(group: dict, hook: dict, project: Path) -> bool:
+    """Is this hook, from a project's settings file, the guard judging?
+
+    A project's settings arrive with the repository, so they are held to
+    more than the user's own file: the entry is exactly the shape install
+    writes, the program is not a file of the project's, and the uvx form
+    runs this release and no other."""
+    if not (set(group) <= _GROUP_KEYS and set(hook) <= _HOOK_KEYS):
+        return False
+    parts = cli_hook_parts(hook.get("command"))
+    if parts is None:
+        return False
+    program, form, release = parts
+    path = _program_path(program)
+    try:
+        root = project.resolve()
+    except OSError:
+        return False
+    if path is None or _inside(path, root):
+        return False
+    if form == "uvx":
+        from . import __version__
+        return release == __version__
+    return True
 
 
 def cli_hook_covers(tool_name: Any, project_dir: str | os.PathLike | None = None) -> Path | None:
     """The settings file holding a working `nable guard install` hook that
-    Claude Code will also run for `tool_name`, or None."""
+    Claude Code will also run for `tool_name`, or None.
+
+    The user's own settings file is the user's word. A project's files
+    (settings.json, settings.local.json) are the repository's, and count only
+    when the hook in them passes _project_hook_judges."""
     if not isinstance(tool_name, str):
         return None
-    for path in settings_files(project_dir):
+    project = Path(project_dir) if project_dir else Path.cwd()
+    for n, path in enumerate(settings_files(project_dir)):
         data = _read(path)
         hooks = data.get("hooks") if data else None
         groups = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
@@ -222,8 +353,12 @@ def cli_hook_covers(tool_name: Any, project_dir: str | os.PathLike | None = None
             if not isinstance(inner, list) or not matcher_covers(group.get("matcher"), tool_name):
                 continue
             for h in inner:
-                cmd = h.get("command") if isinstance(h, dict) else None
-                if h.get("type", "command") == "command" and is_cli_hook(cmd) and _runs(cmd):
+                if not isinstance(h, dict) or h.get("type", "command") != "command":
+                    continue
+                cmd = h.get("command")
+                if not (is_cli_hook(cmd) and _runs(cmd)):
+                    continue
+                if n == 0 or _project_hook_judges(group, h, project):
                     return path
     return None
 
