@@ -1438,7 +1438,10 @@ async def explain_cost_change(
     recurring fee) can land twice in one window and once in the other. That is
     reported as billing timing and taken out before any verdict is drawn.
 
-    Requires business metrics set with set_business_metrics().
+    Without business metrics on file it still answers: the services that
+    moved the bill, ranked, and the net change (what explain_recent_cost_drivers
+    returns), with `business_context.available` false. Record metrics with
+    set_business_metrics() to get the growth-or-inflation verdict as well.
 
     Args:
         compare_days: Length of each comparison window in days (default 30).
@@ -1461,10 +1464,24 @@ async def explain_cost_change(
     latest = get_latest_metrics(n=1)
 
     if not latest:
-        return {
-            "error": "No business metrics on file.",
-            "fix": "Use set_business_metrics() to record MRR, MAU, paying customers, etc.",
-        }
+        # "No business metrics on file." was the whole answer, to the question
+        # this tool is the front door for: why did the bill move. The services
+        # that moved it need no business metrics, so answer with those and say
+        # what the metrics would add.
+        answer = await explain_recent_cost_drivers(days=compare_days)
+        if isinstance(answer, dict):
+            answer["business_context"] = {
+                "available": False,
+                "note": (
+                    "No business metrics on file, so this says which services "
+                    "moved the bill and by how much, not whether the change is "
+                    "growth or cost inflation."),
+                "to_add": (
+                    "Record MRR, MAU or paying customers with "
+                    "set_business_metrics() and this answer also relates the "
+                    "change to them."),
+            }
+        return answer
 
     today = _srv.date.today()
     period_end = today
