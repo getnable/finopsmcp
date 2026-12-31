@@ -64,6 +64,9 @@ class _DemoRefusingClient:
 
 class AWSConnector(BaseConnector):
     provider = "aws"
+    # get_costs_as_focus(granularity="DAILY") dates each record by its own day,
+    # so slice_costs may ask this connector for a daily series.
+    focus_time_series = True
 
     def __init__(self, session=None, identity: str | None = None) -> None:
         """
@@ -238,6 +241,12 @@ class AWSConnector(BaseConnector):
         currencies: set[str] = set()
 
         for result in response.get("ResultsByTime", []):
+            # The slice of the window this row is for (one day under DAILY, one
+            # month under MONTHLY). Kept on the entry so a time series can be
+            # built from it; without it every row looked like the whole window.
+            _tp = result.get("TimePeriod") or {}
+            _period = {k: v for k, v in (("period_start", _tp.get("Start")),
+                                         ("period_end", _tp.get("End"))) if v}
             for group in result.get("Groups", []):
                 keys = group.get("Keys", [])
                 service = keys[0] if keys else "Unknown"
@@ -260,6 +269,7 @@ class AWSConnector(BaseConnector):
                         region=region,
                         amount=amount,
                         currency=unit or "USD",
+                        metadata=dict(_period),
                     )
                 )
 
@@ -516,15 +526,32 @@ class AWSConnector(BaseConnector):
         end_date: date,
         granularity: str = "MONTHLY",
     ) -> list:
-        """Return cost data as a list of FocusRecord objects."""
+        """Return cost data as a list of FocusRecord objects.
+
+        Each record's charge period is the Cost Explorer row's own period: one
+        day under ``granularity="DAILY"``, one calendar month (cut to the
+        window) under MONTHLY. The billing period stays the whole window.
+        """
         from ..focus import normalize
 
         summary = await self.get_costs(start_date, end_date, granularity=granularity)
         period_start = datetime(start_date.year, start_date.month, start_date.day, tzinfo=timezone.utc)
         period_end = datetime(end_date.year, end_date.month, end_date.day, tzinfo=timezone.utc)
 
+        def _row_period(entry: Any, key: str, fallback: datetime) -> datetime:
+            raw_day = (entry.metadata or {}).get(key)
+            if raw_day:
+                try:
+                    d = date.fromisoformat(str(raw_day)[:10])
+                    return datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
+                except ValueError:
+                    pass
+            return fallback
+
         records = []
         for entry in summary.entries:
+            charge_start = _row_period(entry, "period_start", period_start)
+            charge_end = _row_period(entry, "period_end", period_end)
             raw: dict[str, Any] = {
                 "line_item_unblended_cost": entry.amount,
                 "line_item_blended_cost": entry.amount,
@@ -536,8 +563,8 @@ class AWSConnector(BaseConnector):
                 "line_item_line_item_type": "Usage",
                 "bill_billing_period_start_date": period_start.isoformat(),
                 "bill_billing_period_end_date": period_end.isoformat(),
-                "line_item_usage_start_date": period_start.isoformat(),
-                "line_item_usage_end_date": period_end.isoformat(),
+                "line_item_usage_start_date": charge_start.isoformat(),
+                "line_item_usage_end_date": charge_end.isoformat(),
                 "resource_tags": entry.tags,
             }
             records.append(normalize("aws", raw))
