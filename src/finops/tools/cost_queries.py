@@ -1870,7 +1870,15 @@ async def slice_costs(
             "metric_note": cur_engine.METRIC_NOTE,
         }
 
-    records, errors, providers = await _srv._fetch_focus_records(sd, ed, provider)
+    # A slice over time needs records dated by day. Without "date" the fetch is
+    # the same one call as before.
+    from ..slice.spec import TIME_DIMENSION
+    over_time = TIME_DIMENSION in spec.dimensions
+    if over_time and spec.granularity != "MONTHLY":
+        records, errors, providers = await _srv._fetch_focus_records(
+            sd, ed, provider, granularity="DAILY")
+    else:
+        records, errors, providers = await _srv._fetch_focus_records(sd, ed, provider)
     if not records:
         if errors:
             return {"error": "Could not fetch cost data", "details": errors}
@@ -1879,11 +1887,48 @@ async def slice_costs(
     result = run_slice(spec, records)
     card = derive_card(spec, result, title=title)
     period = {"start": sd.isoformat(), "end": ed.isoformat()}
-    return {
+    out = {
         "result": {**result.to_dict(), "period": period, "providers": providers},
         "card": {**card.to_dict(), "period": period, "days": (ed - sd).days},
         **({"partial_errors": errors} if errors else {}),
     }
+    if over_time:
+        note = _time_series_note(records, sd, ed, spec.granularity)
+        if note:
+            out["time_series_note"] = note
+    return out
+
+
+def _time_series_note(records: list, sd, ed, granularity: str) -> str | None:
+    """Say so when a slice over time has no series in it.
+
+    Some sources report one figure for the whole window, dated at its first day.
+    Grouped by date that is a single bucket, which reads as "all the spend was on
+    that day". Name the providers whose records all carry one date across a
+    window of more than one period; None when every provider has a series or the
+    window is a single period."""
+    if granularity == "MONTHLY":
+        if (sd.year, sd.month) == (ed.year, ed.month):
+            return None
+        fmt, unit = "%Y-%m", "month"
+    else:
+        if (ed - sd).days <= 1:
+            return None
+        fmt, unit = "%Y-%m-%d", "day"
+    stamps: dict[str, set[str]] = {}
+    for rec in records:
+        dt = getattr(rec, "ChargePeriodStart", None)
+        stamps.setdefault(getattr(rec, "ProviderName", None) or "unknown", set()).add(
+            dt.strftime(fmt) if dt is not None else "(none)")
+    # One date, and it is the window's first day: a figure for the whole window.
+    # A provider whose only spend fell on some other single day has a real series.
+    first = sd.strftime(fmt)
+    flat = sorted(name for name, seen in stamps.items() if seen == {first})
+    if not flat:
+        return None
+    return (f"No per-{unit} data from {', '.join(flat)}: each reports one figure for the "
+            f"whole window, shown here under a single date. Read those rows as the "
+            f"window's total, not as one {unit}'s spend.")
 
 
 @_srv.mcp.tool()
