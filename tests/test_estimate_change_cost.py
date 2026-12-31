@@ -70,3 +70,64 @@ def test_a_budget_db_failure_degrades_to_no_budget_not_an_error(monkeypatch):
     r = asyncio.run(server.estimate_change_cost(monthly_delta_usd=100.0))
     assert r["verdict"] == "no_budget"             # never surfaces the DB error
     assert "error" not in r
+
+
+# ── terraform_plan_json: the same plan in the three shapes clients send ───────
+
+_PLAN = {"format_version": "1.2", "resource_changes": []}
+
+
+def _priced(monkeypatch) -> list:
+    """Stub the estimator and the budget read; return the plans it was given."""
+    seen: list = []
+
+    def _estimate(plan):
+        seen.append(plan)
+        return {"monthly_delta_usd": 420.0, "lines": []}
+
+    monkeypatch.setattr("finops.connectors.terraform_estimate.estimate_plan", _estimate)
+    monkeypatch.setattr("finops.budget.enforcer.list_budgets", lambda **k: [])
+    return seen
+
+
+def test_plan_json_is_read_as_text_as_an_object_and_encoded_twice(monkeypatch):
+    """One MCP client parses a JSON-looking string argument and sends the object
+    (refused before the tool ran: "Input should be a valid string"); sent encoded
+    a second time to get past that, the answer was "'str' object has no attribute
+    'get'". Inline plan JSON could not be passed from that client at all."""
+    import json
+
+    seen = _priced(monkeypatch)
+    text = json.dumps(_PLAN)
+    for shape in (text, _PLAN, json.dumps(text)):
+        r = asyncio.run(server.estimate_change_cost(terraform_plan_json=shape))
+        assert r.get("change_kind") == "terraform", r
+        assert r["monthly_delta_usd"] == 420.0
+
+    assert seen == [_PLAN, _PLAN, _PLAN]
+
+
+def test_plan_json_as_an_object_passes_mcp_argument_validation(monkeypatch):
+    """Through the real MCP dispatch, where the argument types are enforced."""
+    from tests.mcp_support import call
+
+    seen = _priced(monkeypatch)
+    r = call("estimate_change_cost", {"terraform_plan_json": _PLAN})
+
+    assert r.get("change_kind") == "terraform", r
+    assert seen == [_PLAN]
+
+
+def test_plan_json_that_is_not_a_plan_is_refused_in_plain_words(monkeypatch):
+    import json
+
+    seen = _priced(monkeypatch)
+    for bad, word in ((json.dumps([1, 2]), "list"),
+                      (json.dumps(json.dumps("still text")), "text"),
+                      ("{not json", "not valid JSON")):
+        r = asyncio.run(server.estimate_change_cost(terraform_plan_json=bad))
+        assert "terraform_plan_json" in r["error"], r
+        assert word in r["error"], r
+        assert "object has no attribute" not in r["error"]
+
+    assert seen == []

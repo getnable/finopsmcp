@@ -1149,7 +1149,7 @@ def set_ai_budget(mode: str | None = None,
 @_srv.mcp.tool()
 async def check_action_policy(
     action_type: str,
-    terraform_plan_json: str | None = None,
+    terraform_plan_json: str | dict | None = None,
     terraform_plan_file: str | None = None,
     tf_dir: str | None = None,
     helm_diff: str | None = None,
@@ -1181,7 +1181,7 @@ async def check_action_policy(
     apply this fix", "is it safe to auto-apply this".
     Args:
         action_type: The infra action being attempted (e.g. "terraform_apply").
-        terraform_plan_json: Terraform plan JSON string to evaluate.
+        terraform_plan_json: Terraform plan JSON to evaluate, as text or as the object.
         terraform_plan_file: Path to a terraform plan JSON file.
         tf_dir: Terraform directory to plan and evaluate.
         helm_diff: Helm diff text to evaluate instead of terraform.
