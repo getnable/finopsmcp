@@ -590,6 +590,17 @@ coding-agent spend a person can carry into a paid workspace.
   project install whose `finops` lives in a virtualenv inside the project is
   therefore judged by both hooks (one prompt, two ledger records) until it is
   reinstalled with `nable guard install --global`.
+- **`slice_costs` by date is a time series for AWS.** Grouped by `date`, AWS
+  spend came back as one row per service dated 1970-01-01. The AWS connector
+  wrote each record's period with a UTC offset the FOCUS translator could not
+  read, and the fetch never asked Cost Explorer for days. With `date` in
+  `dimensions`, `slice_costs` now reads AWS at daily granularity (still one
+  Cost Explorer query per account) and each record carries its own day; with
+  `granularity="MONTHLY"` each record carries its own month. The translator
+  reads any ISO 8601 timestamp, offset or fractional seconds included. A
+  provider that reports one figure for the whole window still lands under a
+  single date, and the answer now says so in `time_series_note` and names it.
+  Slices without `date` fetch exactly as before.
 
 ## 0.13.0 (2026-10-18)
 

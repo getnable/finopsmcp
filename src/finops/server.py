@@ -1927,9 +1927,14 @@ _VIEWS: dict[str, dict] = {
 
 
 
-async def _fetch_focus_records(sd: date, ed: date, provider: str | None = None):
+async def _fetch_focus_records(sd: date, ed: date, provider: str | None = None,
+                               granularity: str = "MONTHLY"):
     """Fan out get_costs_as_focus across active cloud connectors. Returns
-    (records, errors, provider_names). Shared by get_focus_costs and slice_costs."""
+    (records, errors, provider_names). Shared by get_focus_costs and slice_costs.
+
+    ``granularity="DAILY"`` asks for one record per day from the connectors that
+    date their records by day (``focus_time_series``); the others are read as
+    before and answer with the records they have."""
     _focus_capable = {n: c for n, c in {**CLOUD_CONNECTORS, **SAAS_CONNECTORS}.items()
                       if hasattr(c, "get_costs_as_focus")}
     active_cloud = await _active(subset=_focus_capable)
@@ -1963,6 +1968,8 @@ async def _fetch_focus_records(sd: date, ed: date, provider: str | None = None):
 
     async def _one(name: str, connector: Any):
         try:
+            if granularity == "DAILY" and getattr(connector, "focus_time_series", False):
+                return name, await connector.get_costs_as_focus(sd, ed, granularity="DAILY"), None
             return name, await connector.get_costs_as_focus(sd, ed), None
         except Exception as exc:  # pragma: no cover - network failure path
             log.error("FOCUS fetch failed: provider=%s error=%s", name, exc)

@@ -101,12 +101,24 @@ def _parse_dt(v: Any) -> datetime:
     """Parse an ISO-style datetime string; fall back to epoch on failure."""
     if not v or v in ("", "NULL"):
         return datetime(1970, 1, 1, tzinfo=timezone.utc)
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
     for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
             return datetime.strptime(str(v), fmt).replace(tzinfo=timezone.utc)
         except ValueError:
             continue
-    return datetime(1970, 1, 1, tzinfo=timezone.utc)
+    # Anything else ISO 8601: fractional seconds, or a UTC offset such as
+    # "+00:00", which is what datetime.isoformat() writes for an aware value.
+    # The three formats above know neither, and a timestamp they could not read
+    # used to come back as 1970-01-01, a date a caller then grouped spend by.
+    try:
+        parsed = datetime.fromisoformat(str(v).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return datetime(1970, 1, 1, tzinfo=timezone.utc)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _extract_tags(row: dict[str, Any]) -> dict[str, str]:
