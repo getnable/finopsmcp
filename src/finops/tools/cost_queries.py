@@ -981,9 +981,35 @@ def estimate_terraform_cost(
         return {"error": str(e)}
 
 
+def _terraform_plan_from_arg(value: object) -> dict:
+    """The plan a caller passed as terraform_plan_json, as a dict.
+
+    Clients do not agree on how to send JSON in a string argument. Some pass the
+    text, some parse it first and send the object, and some send the text encoded
+    a second time. All three are the same plan, so all three are read. Anything
+    that is not a JSON object in the end is refused in words a caller can act on.
+    """
+    import json as _json
+
+    plan = value
+    for _ in range(2):  # the text, or the text encoded once more
+        if not isinstance(plan, str):
+            break
+        try:
+            plan = _json.loads(plan)
+        except ValueError as exc:
+            raise ValueError(f"terraform_plan_json is not valid JSON ({exc})") from None
+    if not isinstance(plan, dict):
+        kind = "text" if isinstance(plan, str) else type(plan).__name__
+        raise ValueError(
+            "terraform_plan_json must be a JSON object, the output of "
+            f"`terraform show -json <planfile>`; got {kind}")
+    return plan
+
+
 @_srv.mcp.tool()
 def estimate_change_cost(
-    terraform_plan_json: str | None = None,
+    terraform_plan_json: str | dict | None = None,
     terraform_plan_file: str | None = None,
     tf_dir: str | None = None,
     helm_diff: str | None = None,
@@ -1011,7 +1037,7 @@ def estimate_change_cost(
     Good triggers: "will this fit my budget", "what will this terraform/helm change cost
     before I apply it", "cost preflight", "can the agent afford this change".
     Args:
-        terraform_plan_json: Terraform plan JSON string to price.
+        terraform_plan_json: Terraform plan JSON to price, as text or as the object.
         terraform_plan_file: Path to a terraform plan JSON file.
         tf_dir: Terraform directory to plan and price.
         helm_diff: Helm diff text to price instead of terraform.
@@ -1033,9 +1059,8 @@ def estimate_change_cost(
         if terraform_plan_json or terraform_plan_file or tf_dir:
             from ..connectors.terraform_estimate import (
                 estimate_plan, estimate_from_file, estimate_from_dir)
-            import json as _json
             if terraform_plan_json:
-                est = estimate_plan(_json.loads(terraform_plan_json))
+                est = estimate_plan(_terraform_plan_from_arg(terraform_plan_json))
             elif terraform_plan_file:
                 safe = _srv._resolve_safe_path(terraform_plan_file, must_exist=True)
                 if isinstance(safe, dict):

@@ -601,6 +601,14 @@ coding-agent spend a person can carry into a paid workspace.
   provider that reports one figure for the whole window still lands under a
   single date, and the answer now says so in `time_series_note` and names it.
   Slices without `date` fetch exactly as before.
+- **`estimate_change_cost` and `check_action_policy` read a plan however the
+  client sends it.** `terraform_plan_json` is taken as the JSON text, as the
+  object itself (some clients parse a JSON-looking string before sending it,
+  and the call was refused with "Input should be a valid string"), or as the
+  text encoded a second time (which answered "'str' object has no attribute
+  'get'"). JSON that is not a plan object is refused by name: the error says
+  `terraform_plan_json` must be the object from `terraform show -json` and
+  what it got instead.
 
 ## 0.13.0 (2026-10-18)
 
