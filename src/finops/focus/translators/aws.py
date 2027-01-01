@@ -9,6 +9,7 @@ this module maps native CUR fields to the FOCUS schema.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -158,21 +159,51 @@ def _commitment_discount_type(row: dict[str, Any]) -> str | None:
     return None
 
 
+# Keywords read as part of a name ("AmazonEC2", "Amazon Simple Storage Service").
+_CATEGORY_SUBSTRINGS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Compute", ("compute", "ec2", "lambda", "fargate", "container", "kubernetes")),
+    ("Storage", ("s3", "storage", "glacier", "backup", "file system")),
+    ("Database", ("dynamo", "aurora", "redshift", "elasticache", "database")),
+    ("Networking", ("cloudfront", "route", "network", "direct connect", "api gateway", "transfer",
+                    "virtual private cloud", "load balanc")),
+    ("AI and Machine Learning", ("sagemaker", "bedrock", "rekognition", "comprehend")),
+)
+# Short keywords read as a whole word only. As substrings "ai" is in "Container"
+# and "Email", "ml" in "HTML", "rds" in "Records", and each filed an unrelated
+# service under the wrong category.
+_CATEGORY_WORDS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("Compute", frozenset({"ecs", "eks"})),
+    ("Storage", frozenset({"ebs", "efs"})),
+    ("Database", frozenset({"rds", "db"})),
+    ("Networking", frozenset({"vpc"})),
+    ("AI and Machine Learning", frozenset({"ai", "ml"})),
+)
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _name_words(service_lower: str) -> set[str]:
+    """The words of a service name, plus each word without a vendor prefix, so a
+    product code ("AmazonRDS", "AWSLambda") reads like its name."""
+    words = set(_WORD_RE.findall(service_lower))
+    for word in list(words):
+        for prefix in ("amazon", "aws"):
+            if word.startswith(prefix) and len(word) > len(prefix):
+                words.add(word[len(prefix):])
+    return words
+
+
 def _service_category(service_name: str) -> str:
     """Map a service name to a FOCUS ServiceCategory."""
     if service_name in _SERVICE_CATEGORY_MAP:
         return _SERVICE_CATEGORY_MAP[service_name]
     service_lower = service_name.lower()
-    if any(w in service_lower for w in ("compute", "ec2", "lambda", "ecs", "eks", "fargate")):
-        return "Compute"
-    if any(w in service_lower for w in ("s3", "storage", "ebs", "efs", "glacier", "backup")):
-        return "Storage"
-    if any(w in service_lower for w in ("rds", "dynamo", "aurora", "redshift", "elasticache", "database", "db")):
-        return "Database"
-    if any(w in service_lower for w in ("vpc", "cloudfront", "route", "network", "direct connect", "api gateway", "transfer")):
-        return "Networking"
-    if any(w in service_lower for w in ("sagemaker", "bedrock", "rekognition", "comprehend", "ai", "ml")):
-        return "AI and Machine Learning"
+    words = _name_words(service_lower)
+    for (category, substrings), (_, whole) in zip(_CATEGORY_SUBSTRINGS, _CATEGORY_WORDS):
+        if any(w in service_lower for w in substrings) or words & whole:
+            return category
+        # "DocumentDB", "MemoryDB", "Timestream for InfluxDB": a name ending in DB.
+        if category == "Database" and any(w.endswith("db") for w in words):
+            return category
     return "Other"
 
 

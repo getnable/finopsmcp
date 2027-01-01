@@ -624,6 +624,16 @@ coding-agent spend a person can carry into a paid workspace.
   read through the end of `end_date`, one day more than the default path for
   the same dates; it now reads the same window and no longer scans the month
   after the last day.
+- **AWS `ServiceCategory` reads short keywords as whole words.** The category
+  of a service outside the fixed table was guessed by substring, so "ai"
+  matched "Elastic Container Service" and "Simple Email Service" and both were
+  filed under AI and Machine Learning; "ml", "db", "rds", "ecs", "eks", "ebs",
+  "efs" and "vpc" matched the same way. Those are now whole words (a product
+  code such as `AmazonRDS` still reads as its name, and a name ending in DB is
+  a database). Container and Kubernetes services are Compute; Elastic File
+  System is Storage; Virtual Private Cloud and Elastic Load Balancing are
+  Networking. A slice filtered to `ServiceCategory` "AI and Machine Learning"
+  no longer includes a container or an email service.
 
 ## 0.13.0 (2026-10-18)
 
