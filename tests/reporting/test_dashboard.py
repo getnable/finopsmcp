@@ -260,8 +260,14 @@ def test_generate_account_dashboard_summary_text():
     assert "acc-001" in result["summary"]
 
 
-def test_generate_account_dashboard_with_mock_aws():
+def test_generate_account_dashboard_with_mock_aws(monkeypatch):
     """Dashboard pulls cost data from the AWS connector when provided."""
+    # Mid-month: on the 1st there are no complete days, so month to date is
+    # not read at all and this test failed on the first day of every month.
+    from datetime import date
+
+    from finops.reporting import dashboard
+    monkeypatch.setattr(dashboard, "_today", lambda: date(2026, 8, 14))
     mock_summary = MagicMock()
     mock_summary.total_usd = 5000.0
     mock_summary.by_service = {"Amazon EC2": 3000.0, "Amazon S3": 2000.0}
