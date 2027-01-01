@@ -180,12 +180,23 @@ def test_no_summary_leaves_a_silent_allow_silent():
     assert _records()[-1]["budget_check"]["state"] == "absent"
 
 
+def _three_days_old() -> str:
+    """What the guard calls a 72-hour-old spend figure today. In the first three
+    days of a month that figure is from last month, and the guard says that
+    instead of its age: these tests failed on the 1st to the 3rd."""
+    now = datetime.now(UTC)
+    then = (now - timedelta(hours=72)).astimezone().date()
+    today = now.astimezone().date()
+    same_month = (then.year, then.month) == (today.year, today.month)
+    return "3 days old" if same_month else "from last month"
+
+
 def test_a_stale_summary_is_not_trusted():
     _summary(_budget(spent=49_999.0, limit=50_000.0), age_hours=72)
     assert g.gate_command(M5_2XL) is None, "three-day-old spend must not stop anyone"
     assert _records()[-1]["budget_check"]["state"] == "stale"
     v = g.gate_command(P4D)
-    assert "Budget not checked" in v["reason"] and "3 days old" in v["reason"]
+    assert "Budget not checked" in v["reason"] and _three_days_old() in v["reason"]
 
 
 def test_the_age_limit_is_configurable(monkeypatch):
