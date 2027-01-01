@@ -87,11 +87,22 @@ def test_team_and_account_budgets_need_the_guard_told_which(machine, monkeypatch
     assert [e["name"] for e in g.doctor()["budgets"]["enforced"]] == ["Platform"]
 
 
+def _three_days_old() -> str:
+    """What the guard calls a 72-hour-old spend figure today. In the first three
+    days of a month that figure is from last month, and the guard says that
+    instead of its age: these tests failed on the 1st to the 3rd."""
+    now = datetime.now(UTC)
+    then = (now - timedelta(hours=72)).astimezone().date()
+    today = now.astimezone().date()
+    same_month = (then.year, then.month) == (today.year, today.month)
+    return "3 days old" if same_month else "from last month"
+
+
 def test_a_stale_figure_is_a_gap_with_its_fix(machine):
     _summary(_budget("Cloud total"), age_hours=72)
     d = g.doctor()
     assert d["budgets"]["state"] == "stale"
-    assert any("3 days old" in n for n in d["not_covered"])
+    assert any(_three_days_old() in n for n in d["not_covered"])
     assert any(r.startswith("nable budget refresh") for r in d["recommendations"])
 
 
