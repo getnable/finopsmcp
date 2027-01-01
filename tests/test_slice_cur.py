@@ -48,7 +48,9 @@ def test_build_sql_basic():
     assert "ORDER BY metric DESC" in sql
     assert "LIMIT 10" in sql
     assert "year='2026' AND month='05'" in sql       # partition pruning
-    assert ">= DATE '2026-05-01'" in sql and "< DATE '2026-06-01'" in sql
+    # end_date is exclusive, as on the FOCUS path: [May 1, May 31).
+    assert ">= DATE '2026-05-01'" in sql and "< DATE '2026-05-31'" in sql
+    assert "2026-06" not in sql
     assert aliases == [("usage_type", "d_usage_type")]
 
 

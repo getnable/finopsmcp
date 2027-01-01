@@ -609,6 +609,21 @@ coding-agent spend a person can carry into a paid workspace.
   'get'"). JSON that is not a plan object is refused by name: the error says
   `terraform_plan_json` must be the object from `terraform show -json` and
   what it got instead.
+- **`slice_costs` names a field the source does not report.** Grouped by
+  `RegionId` or `ResourceId`, the default AWS read (per service) answered one
+  "(none)" row holding the whole total, which reads as a breakdown. The answer
+  now carries `dimension_notes`: which provider has no such field, that the
+  "(none)" row is the total (or, beside a provider that has it, that provider's
+  spend), and for AWS that `via="cur"` reads it from the Cost and Usage Report.
+  A filter or exclusion on a missing field is named the same way.
+- **`end_date` is exclusive, and the answer says so.** `slice_costs` and
+  `get_cost_summary` read `[start_date, end_date)`. The descriptions now say
+  it, and `period` carries `end_exclusive: true` and `last_day`, the last day
+  covered. `slice_costs` refuses a window with no days and gives the end date
+  for a single day, as `get_cost_summary` does. The CUR path (`via="cur"`)
+  read through the end of `end_date`, one day more than the default path for
+  the same dates; it now reads the same window and no longer scans the month
+  after the last day.
 - **AWS `ServiceCategory` reads short keywords as whole words.** The category
   of a service outside the fixed table was guessed by substring, so "ai"
   matched "Elastic Container Service" and "Simple Email Service" and both were
