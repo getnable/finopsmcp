@@ -94,7 +94,8 @@ def _three_days_old() -> str:
     now = datetime.now(UTC)
     then = (now - timedelta(hours=72)).astimezone().date()
     today = now.astimezone().date()
-    return "3 days old" if (then.year, then.month) == (today.year, today.month) else "from last month"
+    same_month = (then.year, then.month) == (today.year, today.month)
+    return "3 days old" if same_month else "from last month"
 
 
 def test_a_stale_figure_is_a_gap_with_its_fix(machine):
