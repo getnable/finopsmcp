@@ -383,10 +383,21 @@ def budget_lens_only(monkeypatch):
     monkeypatch.setattr(ab, "status", lambda **_: {"verdict": ab.BUDGET_OK})
 
 
+def _three_days_old() -> str:
+    """What the guard calls a 72-hour-old spend figure today. In the first three
+    days of a month that figure is from last month, and the guard says that
+    instead of its age: these tests failed on the 1st to the 3rd."""
+    now = datetime.now(UTC)
+    then = (now - timedelta(hours=72)).astimezone().date()
+    today = now.astimezone().date()
+    same_month = (then.year, then.month) == (today.year, today.month)
+    return "3 days old" if same_month else "from last month"
+
+
 def test_the_budget_refresh_is_off_by_default(budget_lens_only, spawned):
     _summary(_budget())
     v = g.gate_command(P4D)
-    assert "3 days old" in v["reason"] and "`nable budget refresh` updates it" in v["reason"]
+    assert _three_days_old() in v["reason"] and "`nable budget refresh` updates it" in v["reason"]
     assert spawned == []
 
 
@@ -395,7 +406,7 @@ def test_a_stale_summary_is_refreshed_in_the_background_when_asked(
     monkeypatch.setenv("FINOPS_GUARD_AUTO_REFRESH_BUDGET", "1")
     _summary(_budget())
     v = g.gate_command(P4D)
-    assert "3 days old" in v["reason"]
+    assert _three_days_old() in v["reason"]
     assert "it is being refreshed in the background" in v["reason"]
     g.gate_command(P4D)                              # the child is still running
     assert spawned == ["budget"]
