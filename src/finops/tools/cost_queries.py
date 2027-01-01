@@ -25,7 +25,8 @@ async def get_cost_summary(
         provider: Provider name (e.g. "aws", "datadog"). None = all.
         category: "cloud" or "saas". None = all.
         start_date: ISO date (YYYY-MM-DD). Defaults to 30 days ago.
-        end_date: ISO date. Defaults to today.
+        end_date: ISO date, exclusive: the window is [start_date, end_date), and
+            period.last_day in the answer is the last day covered. Defaults to today.
         granularity: "DAILY" or "MONTHLY".
         account: Named AWS account from accounts.yaml. Uses default when omitted.
 
@@ -127,7 +128,7 @@ async def get_cost_summary(
 
     _ranked_services = sorted(grand_by_service.items(), key=lambda x: -x[1])
     result = {
-        "period": {"start": sd.isoformat(), "end": ed.isoformat()},
+        "period": _period(sd, ed),
         "grand_total_usd": round(grand_total, 4),
         "grand_total_formatted": _srv._fmt_usd(grand_total),
         "by_provider": by_provider,
@@ -1792,7 +1793,13 @@ async def slice_costs(
     metric: BilledCost | EffectiveCost (amortized, default) | ListCost.
     granularity: TOTAL | DAILY | MONTHLY (only matters when "date" is a dimension).
     order_by: "metric" (default, descending) or a dimension name.
-    start_date / end_date: YYYY-MM-DD (default last 30 days). provider: aws|azure|gcp (default all).
+    start_date / end_date: YYYY-MM-DD (default last 30 days). end_date is exclusive:
+    the window is [start_date, end_date), so "through Dec 31" is end_date Jan 1 and
+    two weeks in a row share a boundary date. The answer's period.last_day is the
+    last day covered. provider: aws|azure|gcp (default all).
+
+    A field the data source does not fill comes back as "(none)". When that is
+    every row from a provider, `dimension_notes` says so and names what has it.
     via: "auto" (default; CUR only when a line-item dimension is requested), "focus", or "cur".
 
     This is read-only: it slices and charts cost data. It never changes anything.
@@ -1805,7 +1812,7 @@ async def slice_costs(
         order_by: Sort field, defaults to the metric descending.
         limit: Max rows to return.
         start_date: ISO date (YYYY-MM-DD). Defaults to 30 days ago.
-        end_date: ISO date (YYYY-MM-DD). Defaults to today.
+        end_date: ISO date (YYYY-MM-DD), exclusive. Defaults to today.
         provider: Limit to one provider (e.g. "aws"). None = all.
         title: Optional title for the resulting card.
         via: Internal: how the slice was invoked.
@@ -1842,6 +1849,11 @@ async def slice_costs(
             ed = _srv.date.fromisoformat(end_date)
         except ValueError:
             return {"error": f"Invalid end_date: {end_date!r}. Use YYYY-MM-DD."}
+    if sd >= ed:
+        return {"error": (
+            f"start_date ({sd}) must be before end_date ({ed}): end_date is "
+            f"exclusive. For the single day {sd}, pass end_date "
+            f"{sd + _srv.timedelta(days=1)}.")}
 
     # Route to the CUR/Athena pushdown for line-item dimensions (usage_type etc.).
     from ..slice.spec import needs_cur
@@ -1863,7 +1875,7 @@ async def slice_costs(
             _srv.log.error("CUR slice failed: %s", exc)
             return {"error": f"CUR slice failed: {exc}"}
         card = derive_card(spec, result, title=title)
-        period = {"start": sd.isoformat(), "end": ed.isoformat()}
+        period = _period(sd, ed)
         return {
             "result": {**result.to_dict(), "period": period, "providers": ["aws"], "via": "cur"},
             "card": {**card.to_dict(), "period": period, "days": (ed - sd).days, "via": "cur"},
@@ -1886,7 +1898,7 @@ async def slice_costs(
 
     result = run_slice(spec, records)
     card = derive_card(spec, result, title=title)
-    period = {"start": sd.isoformat(), "end": ed.isoformat()}
+    period = _period(sd, ed)
     out = {
         "result": {**result.to_dict(), "period": period, "providers": providers},
         "card": {**card.to_dict(), "period": period, "days": (ed - sd).days},
@@ -1896,7 +1908,44 @@ async def slice_costs(
         note = _time_series_note(records, sd, ed, spec.granularity)
         if note:
             out["time_series_note"] = note
+    notes = _dimension_notes(spec, records)
+    if notes:
+        out["dimension_notes"] = notes
     return out
+
+
+def _period(sd, ed) -> dict:
+    """The window an answer covers. Providers read [start, end), so `end` alone
+    reads as a day that was included; `last_day` is the one that was."""
+    return {"start": sd.isoformat(), "end": ed.isoformat(), "end_exclusive": True,
+            "last_day": (ed - _srv.timedelta(days=1)).isoformat()}
+
+
+# Dimensions the CUR pushdown can group by (slice.cur_engine._CUR_COL), named
+# here so a note does not import the Athena client to say so.
+_CUR_HAS = frozenset({"RegionId", "RegionName", "SubAccountId", "ResourceId"})
+
+
+def _dimension_notes(spec, records: list) -> dict[str, str]:
+    """One sentence per dimension the data does not carry, keyed by dimension."""
+    from ..slice.engine import empty_dimensions
+
+    providers = {getattr(r, "ProviderName", None) or "unknown" for r in records}
+    notes: dict[str, str] = {}
+    for dim, missing in empty_dimensions(spec, records).items():
+        text = (f"No {dim} in the cost data from {', '.join(missing)}: that source does "
+                "not report it. ")
+        if dim not in spec.dimensions:
+            text += "A filter or exclusion on it matches none of their rows."
+        elif set(missing) == providers:
+            text += 'The "(none)" row is the whole total, not a breakdown.'
+        else:
+            text += f'Their spend is under "(none)"; it is not spend without a {dim}.'
+        if dim in _CUR_HAS and any(name.upper() == "AWS" for name in missing):
+            text += (f" For AWS, {dim} is read from the Cost and Usage Report: with CUR + "
+                     'Athena set up, pass via="cur".')
+        notes[dim] = text
+    return notes
 
 
 def _time_series_note(records: list, sd, ed, granularity: str) -> str | None:

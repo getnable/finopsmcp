@@ -118,10 +118,13 @@ def build_cur_sql(spec: SliceSpec, sd: date, ed: date) -> tuple[str, list[tuple[
     if group_cols:
         select_cols.append(f"SUM(SUM({_METRIC_COL})) OVER () AS grand_total")
 
+    # [sd, ed): the same window the FOCUS path reads (Cost Explorer's End is
+    # exclusive). This used to read through the end of `ed`, so the same dates
+    # covered one more day here than on the default path.
     where = [
-        f"({_partition_filter(sd, ed)})",
+        f"({_partition_filter(sd, max(sd, ed - timedelta(days=1)))})",
         f"line_item_usage_start_date >= DATE {_safe_literal(sd.isoformat())}",
-        f"line_item_usage_start_date < DATE {_safe_literal((ed + timedelta(days=1)).isoformat())}",
+        f"line_item_usage_start_date < DATE {_safe_literal(ed.isoformat())}",
     ]
     for c in spec.filters:
         where.append(_clause_sql(c, spec.granularity, negate=False))
