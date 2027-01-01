@@ -35,6 +35,34 @@ def _dim_value(rec, dim: str, granularity: str) -> str:
     return str(val)
 
 
+def empty_dimensions(spec: SliceSpec, records: list) -> dict[str, list[str]]:
+    """Dimensions the data does not carry, and the providers it is missing from.
+
+    A source that never fills a field (the default AWS read is per service, with
+    no region and no resource) puts every record under "(none)". Grouped by that
+    field the answer is one bucket holding the whole total, which reads as a
+    breakdown and is not one. For each FOCUS dimension the slice groups, filters
+    or excludes by, name the providers none of whose records has a value. The
+    time and tag dimensions are left out: an untagged record is a real answer."""
+    dims = list(spec.dimensions)
+    for clause in list(spec.filters) + list(spec.exclusions):
+        if clause.dimension not in dims:
+            dims.append(clause.dimension)
+    out: dict[str, list[str]] = {}
+    for dim in dims:
+        if dim == TIME_DIMENSION or is_tag_dim(dim):
+            continue
+        seen: dict[str, bool] = {}
+        for rec in records:
+            name = getattr(rec, "ProviderName", None) or "unknown"
+            val = getattr(rec, dim, None)
+            seen[name] = seen.get(name, False) or (val is not None and val != "")
+        missing = sorted(name for name, has in seen.items() if not has)
+        if missing:
+            out[dim] = missing
+    return out
+
+
 def _clause_matches(rec, clause, granularity: str) -> bool:
     """Whether `rec` satisfies a filter/exclusion clause."""
     actual = _dim_value(rec, clause.dimension, granularity)
