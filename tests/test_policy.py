@@ -85,3 +85,44 @@ def test_env_overrides_threshold_and_allowlist(monkeypatch):
     assert evaluate_action_gate("spot_migration", 0.0, policy=pol)["gate"] == GATE_BLOCK
     # a +$80 change now over the $50 env threshold escalates
     assert evaluate_action_gate("rightsizing", 80.0, "ok", policy=pol)["gate"] == GATE_ESCALATE
+
+
+# ── a block says what is permitted ────────────────────────────────────────────
+def test_a_block_on_an_unknown_type_lists_what_is_permitted():
+    r = evaluate_action_gate("scale_up", monthly_delta_usd=596.0, cost_verdict="ok")
+    assert r["gate"] == GATE_BLOCK and r["rule"] == "allowlist" and r["door"] == "unknown"
+    assert r["allowed_action_types"] == sorted(DEFAULT_POLICY["allowed_action_types"])
+    # the old sentence stays, for readers that match on it
+    assert "not in your allowlist of permitted actions" in r["reason"]
+    assert "not an action type nable knows" in r["hint"]
+    assert "rightsizing" in r["hint"]
+    assert "'infra_apply' or 'terraform_apply'" in r["hint"]
+
+
+def test_the_type_the_hint_names_is_allowed():
+    assert evaluate_action_gate("infra_apply", 100.0, "ok")["gate"] == GATE_ALLOW
+
+
+def test_a_block_on_a_known_type_says_the_policy_leaves_it_out():
+    pol = {"allowed_action_types": ["rightsizing"], "max_auto_monthly_usd": 500.0,
+           "escalate_one_way_doors": True}
+    r = evaluate_action_gate("spot_migration", -50.0, policy=pol)
+    assert r["gate"] == GATE_BLOCK and r["allowed_action_types"] == ["rightsizing"]
+    assert "known action type" in r["hint"] and "Permitted types: rightsizing." in r["hint"]
+    assert "infra_apply" not in r["hint"]
+
+
+def test_the_hint_never_names_a_type_the_policy_does_not_permit():
+    pol = {"allowed_action_types": ["rightsizing", "helm_upgrade"],
+           "max_auto_monthly_usd": 500.0, "escalate_one_way_doors": True}
+    r = evaluate_action_gate("deploy", 0.0, policy=pol)
+    assert "'helm_upgrade'" in r["hint"] and "infra_apply" not in r["hint"]
+    empty = evaluate_action_gate("deploy", 0.0, policy={"allowed_action_types": []})
+    assert empty["allowed_action_types"] == []
+    assert "No action type is permitted" in empty["hint"]
+
+
+def test_an_answer_that_is_not_an_allowlist_block_carries_no_list():
+    for r in (evaluate_action_gate("rightsizing", -10.0),
+              evaluate_action_gate("idle_cleanup", -10.0)):
+        assert "allowed_action_types" not in r and "hint" not in r
