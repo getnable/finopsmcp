@@ -36,6 +36,10 @@ ONE_WAY_DOORS = {
     "release_ip", "purchase_commitment", "snapshot_delete",
 }
 
+# The types a change being rolled out goes under, most general first: what an
+# allowlist block points to when it was asked about a type it does not know.
+_APPLY_TYPES = ("infra_apply", "terraform_apply", "helm_upgrade", "kubectl_apply")
+
 # How a one-way action reads in a sentence, for the escalation reason.
 _ONE_WAY_WHAT = {
     "idle_cleanup": "Cleaning up an idle resource",
@@ -641,6 +645,7 @@ def evaluate_action_gate(
     signal: optional per-source learning signal; folded in caution-only (see _apply_learning).
 
     Returns {gate, reason, rule, action_type, door, monthly_delta_usd, [learned]}.
+    An allowlist block also carries `allowed_action_types` and a `hint`.
     `rule` names what decided: "one_way", "allowlist", "over_budget", "threshold"
     or "allowed". nable never executes; this advises a human. Pure, never raises
     on normal input.
@@ -682,6 +687,26 @@ def evaluate_action_gate(
         out["rule"] = "allowlist"
         out["reason"] = (f"'{action_type}' is not in your allowlist of permitted actions; "
                          "nable will not propose applying it.")
+        # A block with no list leaves the caller guessing at names. Say what
+        # is permitted, and which type a change being rolled out goes under:
+        # "may I launch this" asked as scale_up or deploy read as forbidden.
+        allowed = sorted(str(a) for a in pol.get("allowed_action_types", []))
+        out["allowed_action_types"] = allowed
+        if door == "unknown":
+            apply_types = [a for a in _APPLY_TYPES if a in allowed]
+            hint = (f"'{action_type}' is not an action type nable knows, so this block "
+                    "says nothing about whether the change itself is permitted. ")
+            hint += (f"Permitted types: {', '.join(allowed)}. " if allowed
+                     else "No action type is permitted by this policy. ")
+            if apply_types:
+                hint += ("For infrastructure you are about to create or change, ask again "
+                         f"with action_type {' or '.join(repr(a) for a in apply_types[:2])}.")
+            out["hint"] = hint.strip()
+        else:
+            out["hint"] = (f"'{action_type}' is a known action type that this policy leaves "
+                           "out (FINOPS_POLICY_ALLOWED_ACTIONS). "
+                           + (f"Permitted types: {', '.join(allowed)}." if allowed
+                              else "No action type is permitted by this policy."))
     elif cost_verdict == "over_budget":
         # Over budget (per the cost preflight) -> escalate.
         out["gate"] = GATE_ESCALATE

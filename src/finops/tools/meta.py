@@ -1167,20 +1167,28 @@ async def check_action_policy(
       - allow:    reversible, allowlisted, and within budget. A human can apply it.
       - escalate: a one-way door (delete, terminate, buy a commitment) or an
                   over-budget / large-cost change. A human must review it first.
-      - block:    the action type is not in your allowlist.
+      - block:    the action type is not in your allowlist. The answer lists the
+                  permitted types (`allowed_action_types`) and a `hint`.
+
+    `gate` is the answer to report. `cost.verdict` is the budget check alone and
+    does not override it. `policy_in_force` shows the allowlist and limits used.
 
     ADVICE ONLY. nable never applies the action, a human does. This is the
     propose-only guardrail; nable does not auto-execute anything.
 
     action_type examples: rightsizing, tag_fix, stop_idle, spot_migration, ticket
     (reversible); idle_cleanup, purchase_commitment, terminate_instance, delete_resource
-    (one-way). Policy knobs via env: FINOPS_POLICY_MAX_AUTO_USD,
+    (one-way). For infrastructure you are about to create or change (a launch, a
+    scale-up, a deploy) use infra_apply, terraform_apply, helm_upgrade or
+    kubectl_apply; a made-up type such as "scale_up" is blocked as unknown.
+    Policy knobs via env: FINOPS_POLICY_MAX_AUTO_USD,
     FINOPS_POLICY_ALLOWED_ACTIONS (comma-separated). Read-only.
 
     Good triggers: "can the agent do X", "is this action within policy", "should I
     apply this fix", "is it safe to auto-apply this".
     Args:
-        action_type: The infra action being attempted (e.g. "terraform_apply").
+        action_type: The action being attempted, one of the types above
+            (e.g. "rightsizing", or "infra_apply" for a planned launch).
         terraform_plan_json: Terraform plan JSON to evaluate, as text or as the object.
         terraform_plan_file: Path to a terraform plan JSON file.
         tf_dir: Terraform directory to plan and evaluate.
@@ -1224,7 +1232,14 @@ async def check_action_policy(
         learn_signal = signal_for(customer_signal(), action_type)
     except Exception:
         learn_signal = None
-    gate = evaluate_action_gate(action_type, delta, verdict, policy=load_policy(), signal=learn_signal)
+    pol = load_policy()
+    gate = evaluate_action_gate(action_type, delta, verdict, policy=pol, signal=learn_signal)
+    gate["policy_in_force"] = {
+        "allowed_action_types": sorted(str(a) for a in pol.get("allowed_action_types", [])),
+        "max_auto_monthly_usd": pol.get("max_auto_monthly_usd"),
+        "escalate_one_way_doors": bool(pol.get("escalate_one_way_doors", True)),
+        "on_budget_breach": pol.get("on_budget_breach"),
+    }
     if cost is not None:
         # Label the budget verdict with the age of the cost data it rests on, so the
         # agent knows how fresh the "over budget" call is. Cached by design: no live
@@ -1239,6 +1254,9 @@ async def check_action_policy(
             b["as_of"] = as_of
             b["age_hours"] = data_age_hours(as_of)
         gate["cost"] = cost
+        if cost.get("verdict") and gate.get("rule") not in ("over_budget",):
+            gate["cost_note"] = ("`gate` is the policy answer to report. `cost.verdict` is "
+                                 "the budget check alone and does not override it.")
         cheaper = suggest_cheaper_path(cost.get("breakdown"), delta)
         if cheaper:
             gate["cheaper_path"] = cheaper

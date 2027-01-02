@@ -57,3 +57,32 @@ def test_over_budget_change_escalates_even_for_a_reversible_action(monkeypatch):
     r = asyncio.run(server.check_action_policy(action_type="rightsizing", monthly_delta_usd=200.0))
     assert r["gate"] == "escalate"
     assert r["cost"]["verdict"] == "over_budget"
+
+
+def test_a_blocked_launch_is_told_which_type_to_ask_with():
+    r = asyncio.run(server.check_action_policy(action_type="scale_up"))
+    assert r["gate"] == "block"
+    assert "infra_apply" in r["allowed_action_types"]
+    assert "'infra_apply'" in r["hint"]
+    again = asyncio.run(server.check_action_policy(action_type="infra_apply"))
+    assert again["gate"] == "allow"
+
+
+def test_the_answer_shows_the_policy_in_force(monkeypatch):
+    monkeypatch.setenv("FINOPS_POLICY_ALLOWED_ACTIONS", "rightsizing,ticket")
+    monkeypatch.setenv("FINOPS_POLICY_MAX_AUTO_USD", "250")
+    r = asyncio.run(server.check_action_policy(action_type="rightsizing"))
+    pol = r["policy_in_force"]
+    assert pol["allowed_action_types"] == ["rightsizing", "ticket"]
+    assert pol["max_auto_monthly_usd"] == 250.0
+    assert pol["escalate_one_way_doors"] is True
+    assert pol["on_budget_breach"] in ("ask", "deny")
+
+
+def test_a_block_beside_an_ok_budget_says_which_to_report(monkeypatch):
+    monkeypatch.setattr("finops.budget.enforcer.list_budgets", lambda **k: [])
+    r = asyncio.run(server.check_action_policy(action_type="scale_up", monthly_delta_usd=50.0))
+    assert r["gate"] == "block" and r["cost"]["verdict"] == "no_budget"
+    assert "`gate` is the policy answer to report" in r["cost_note"]
+    plain = asyncio.run(server.check_action_policy(action_type="rightsizing"))
+    assert "cost_note" not in plain

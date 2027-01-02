@@ -646,6 +646,17 @@ coding-agent spend a person can carry into a paid workspace.
   answer carries the basis and a `run_rate_note`. An invoice is one lump on one
   date and is not counted as a day of spend; a budget with nothing else to
   read keeps the calendar basis and says so.
+- **A policy block says what is permitted.** `check_action_policy` asked about
+  a type it does not know ("scale_up", "deploy") answered `block` with no
+  list, which read as the launch being forbidden. An allowlist block now
+  carries `allowed_action_types` and a `hint`: an unknown type is named as
+  unknown, the permitted types are listed, and a change being created or
+  applied is pointed to `infra_apply` or `terraform_apply` (only when the
+  policy permits them). Every answer carries `policy_in_force` (the allowlist,
+  `max_auto_monthly_usd`, `escalate_one_way_doors`, `on_budget_breach`), and
+  an answer with a cost check carries `cost_note`: `gate` is the answer to
+  report, `cost.verdict` is the budget check alone. The description's example
+  for `action_type` now matches the types the gate knows. No verdict changes.
 
 ## 0.13.0 (2026-10-18)
 
