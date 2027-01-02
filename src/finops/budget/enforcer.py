@@ -255,6 +255,37 @@ def _read_spend(budget: dict[str, Any], start: str, end: str,
     return float(conn.execute(spent).scalar() or 0.0), int(conn.execute(rows).scalar() or 0)
 
 
+def _days_read(budget: dict[str, Any], start: str, end: str,
+               conn: Any) -> tuple[int, str | None]:
+    """(days of the period that have cost rows, the newest of those days).
+
+    Cost data trails the calendar (a cloud bill is a day or two behind, and a
+    machine that was off has gaps), so a run rate divides spend by the days it
+    was read from, not by the days gone by. Counted over the same rows as
+    _read_spend's row count. An invoice is one lump on one date, not a day of
+    spend, so invoice rows are left out; (0, None) when nothing else is there.
+    """
+    from sqlalchemy import func, select
+
+    from ..storage.db import attributed_costs, cost_snapshots
+
+    scope_type = budget["scope_type"]
+    if scope_type == "team":
+        day = attributed_costs.c.snapshot_date
+        where: tuple[Any, ...] = (day >= start, day <= end)
+    else:
+        day = cost_snapshots.c.snapshot_date
+        where = (day >= start, day <= end,
+                 cost_snapshots.c.provider.notlike("invoice/%"))
+        if scope_type == "provider":
+            where += (cost_snapshots.c.provider == budget["scope_value"],)
+        elif scope_type == "account":
+            where += (cost_snapshots.c.account_id == budget["scope_value"],)
+    got = conn.execute(select(func.count(func.distinct(day)), func.max(day))
+                       .where(*where)).one()
+    return int(got[0] or 0), (str(got[1]) if got[1] else None)
+
+
 # ── Budget checker ────────────────────────────────────────────────────────────
 
 def check_budget(budget: dict[str, Any], conn: Any = None) -> dict[str, Any]:
@@ -272,11 +303,19 @@ def check_budget(budget: dict[str, Any], conn: Any = None) -> dict[str, Any]:
     from ..storage.db import get_engine
     validate_budget(budget["scope_type"], budget["limit_usd"])
     start, end = _period_dates(budget["period"])
+    def read(c: Any) -> tuple[float, int, int, str | None]:
+        spent, rows = _read_spend(budget, start, end, c)
+        try:
+            days, last = _days_read(budget, start, min(end, date.today().isoformat()), c)
+        except Exception:  # noqa: BLE001 - the spend was read; only the basis is lost
+            days, last = 0, None
+        return spent, rows, days, last
+
     if conn is None:
         with get_engine().connect() as _conn:
-            spent, rows = _read_spend(budget, start, end, _conn)
+            spent, rows, days_read, last_day = read(_conn)
     else:
-        spent, rows = _read_spend(budget, start, end, conn)
+        spent, rows, days_read, last_day = read(conn)
 
     limit        = float(budget["limit_usd"])
     pct_used     = (spent / limit * 100) if limit else 0.0
@@ -295,7 +334,14 @@ def check_budget(budget: dict[str, Any], conn: Any = None) -> dict[str, Any]:
 
     days_elapsed   = (date.today() - date.fromisoformat(start)).days + 1
     days_in_period = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
-    run_rate       = (spent / days_elapsed * days_in_period) if days_elapsed > 0 else 0
+    # Spend over the days it was read from. Dividing by the days gone by reads
+    # a bill that trails the calendar, or a gap in local history, as less
+    # spend: on the 2nd, with the 1st not yet billed, it said $0 a month.
+    if 0 < days_read <= days_elapsed:
+        basis_days, basis = days_read, "days_with_cost_data"
+    else:
+        basis_days, basis = days_elapsed, "calendar_days"
+    run_rate       = (spent / basis_days * days_in_period) if basis_days > 0 else 0
 
     return {
         "id": budget.get("id"),
@@ -313,6 +359,10 @@ def check_budget(budget: dict[str, Any], conn: Any = None) -> dict[str, Any]:
         "cost_rows": rows,
         "run_rate_monthly": round(run_rate, 2),
         "projected_overage": round(max(0, run_rate - limit), 2),
+        "run_rate_basis": basis,
+        "days_elapsed": days_elapsed,
+        "days_with_cost_data": days_read,
+        "spend_through": last_day,
     }
 
 
@@ -334,6 +384,8 @@ def _error_entry(budget: dict[str, Any], exc: Exception) -> dict[str, Any]:
         "spent": 0.0, "limit": round(limit, 2), "remaining": 0.0, "pct_used": 0.0,
         "status": ERROR, "error": str(exc), "cost_rows": 0,
         "run_rate_monthly": 0.0, "projected_overage": 0.0,
+        "run_rate_basis": None, "days_elapsed": None,
+        "days_with_cost_data": 0, "spend_through": None,
     }
 
 

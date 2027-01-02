@@ -634,6 +634,18 @@ coding-agent spend a person can carry into a paid workspace.
   System is Storage; Virtual Private Cloud and Elastic Load Balancing are
   Networking. A slice filtered to `ServiceCategory` "AI and Machine Learning"
   no longer includes a container or an email service.
+- **A budget's run rate divides by the days that have cost data.**
+  `run_rate_monthly` was spend divided by the calendar days gone by, so a bill
+  that trails the calendar (the normal case: a day or two) or a gap in local
+  history read as less spend, and `estimate_change_cost` judged a change
+  against that lower figure. It is now spend over the days of the period that
+  have cost rows, scaled to the whole period. Each budget in
+  `check_budget_status` and `nable budget ci-gate --json` carries
+  `run_rate_basis`, `days_with_cost_data`, `days_elapsed` and `spend_through`
+  (the newest day with cost data), and the budget in an `estimate_change_cost`
+  answer carries the basis and a `run_rate_note`. An invoice is one lump on one
+  date and is not counted as a day of spend; a budget with nothing else to
+  read keeps the calendar basis and says so.
 
 ## 0.13.0 (2026-10-18)
 

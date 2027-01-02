@@ -1102,6 +1102,7 @@ def estimate_change_cost(
     #    budgets configured falls through to a "no_budget" verdict, never an error.
     budget_for_eval = None
     budget_unread = None
+    run_rate_read: dict = {}
     alert_pct = 80.0
     try:
         from ..budget.enforcer import list_budgets, check_budget
@@ -1123,6 +1124,8 @@ def estimate_change_cost(
                     "limit_usd": status.get("limit", chosen.get("limit_usd", 0)),
                     "run_rate_usd": status.get("run_rate_monthly", 0.0),
                 }
+                run_rate_read = {k: status.get(k) for k in
+                                 ("run_rate_basis", "days_with_cost_data", "spend_through")}
     except Exception:
         budget_for_eval = None
 
@@ -1134,6 +1137,19 @@ def estimate_change_cost(
         for said in ("No budget configured to check it against.", "No budget configured."):
             result["reason"] = result["reason"].replace(said, note)
         result["budget_not_checked"] = budget_unread
+    if isinstance(result.get("budget"), dict) and run_rate_read.get("run_rate_basis"):
+        # What the run rate the change is added to was read from, so a verdict
+        # resting on one day of billing says so.
+        result["budget"].update(run_rate_read)
+        days, through = run_rate_read.get("days_with_cost_data"), run_rate_read.get("spend_through")
+        if run_rate_read["run_rate_basis"] == "days_with_cost_data" and through:
+            result["budget"]["run_rate_note"] = (
+                f"The current run rate is this period's spend over the {days} day(s) "
+                f"that have cost data, through {through}, scaled to the whole period.")
+        else:
+            result["budget"]["run_rate_note"] = (
+                "The current run rate is this period's spend over the calendar days "
+                "gone by, scaled to the whole period.")
     result["change_kind"] = change_kind
     if breakdown:
         result["breakdown"] = breakdown

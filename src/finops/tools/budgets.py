@@ -74,6 +74,12 @@ def check_budget_status(budget_name: str = "") -> dict:
     Check current spend against budgets. Shows how much has been spent,
     what's remaining, and whether any budgets are in warning or exceeded status.
 
+    Each budget says what its figures were read from: `spend_through` is the
+    newest day with cost data in the period (a cloud bill trails the calendar
+    by a day or two), `days_with_cost_data` how many days of the period have
+    any, and `run_rate_monthly` is spend over those days scaled to the whole
+    period (`run_rate_basis`). `pct_used` is a percentage of the limit.
+
     Args:
         budget_name: Filter to a specific budget name (optional, shows all if empty)
 
